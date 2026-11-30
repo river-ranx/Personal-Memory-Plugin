@@ -99,10 +99,10 @@ func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
 		}
 	}
 	res, err := tx.Exec(`INSERT INTO memories
-                 (content, kind, keywords, confidence, project, supersedes, state, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7)`,
+                 (content, kind, keywords, confidence, project, supersedes, state, created_at, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8)`,
 		d.Content, d.Kind, strings.Join(d.Keywords, " "),
-		ConfidenceObserved, d.Project, intArg(d.Supersedes), clampI64(now),
+		ConfidenceObserved, d.Project, intArg(d.Supersedes), clampI64(now), nullIfEmpty(d.Source),
 	)
 	if err != nil {
 		return 0, err
@@ -183,6 +183,7 @@ func (s *Store) Delete(id int64) error {
 type Edit struct {
 	Content     *string
 	Kind        string
+	Source      string
 	Keywords    []string
 	AddKeywords []string
 }
@@ -202,12 +203,15 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 		if err != nil {
 			return err
 		}
-		d := Draft{Content: old.Content, Kind: old.Kind, Keywords: old.Keywords, Project: old.Project}
+		d := Draft{Content: old.Content, Kind: old.Kind, Keywords: old.Keywords, Project: old.Project, Source: old.Source}
 		if e.Content != nil {
 			d.Content = *e.Content
 		}
 		if e.Kind != "" {
 			d.Kind = e.Kind
+		}
+		if e.Source != "" {
+			d.Source = e.Source
 		}
 		if e.Keywords != nil {
 			d.Keywords = e.Keywords
@@ -236,8 +240,8 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 				return &Duplicate{Existing: same}
 			}
 		}
-		_, err = tx.Exec(`UPDATE memories SET content = ?2, kind = ?3, keywords = ?4 WHERE id = ?1`,
-			id, d.Content, d.Kind, strings.Join(d.Keywords, " "))
+		_, err = tx.Exec(`UPDATE memories SET content = ?2, kind = ?3, keywords = ?4, source = ?5 WHERE id = ?1`,
+			id, d.Content, d.Kind, strings.Join(d.Keywords, " "), nullIfEmpty(d.Source))
 		if err != nil {
 			return err
 		}

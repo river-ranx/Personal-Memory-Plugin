@@ -120,7 +120,7 @@ func TestASessionStartWithoutAnAbsoluteWorkingDirectoryIsThePrompt(t *testing.T)
 // worth writing, what is not; it does not say a message called for either.
 func TestThePromptLeavesTheJudgmentToTheAgent(t *testing.T) {
 	for _, want := range []string{"memory search", "memory add", "由你判断", "用户明确要你记住的，一定记", "流水账", "没说学到了什么", "只记教训", "memory skill", "memory --help",
-		"也不查记忆，直接去看", "排查出根因、试出可行做法的，当轮就写，别等下一轮回顾"} {
+		"也不查记忆，直接去看", "通用知识问答、简单计算也不查", "服从用户当下的话", "有依据才写", "没验证的猜测不记", "--source user", "--source inferred", "拿不准按 inferred", "别把推断写成用户的话", "一次性的选择别写成长期偏好", "排查出根因、试出可行做法的，当轮就写，别等下一轮回顾"} {
 		if !strings.Contains(Note, want) {
 			t.Fatalf("the prompt lacks %q:\n%s", want, Note)
 		}
@@ -145,12 +145,14 @@ func TestThePromptLeavesTheJudgmentToTheAgent(t *testing.T) {
 	// Once a session, so it may take the room to set the write out on lines of
 	// its own, with an example, and the two ways to fix one, and to say what a
 	// memory looks like (one thing, two sentences) and what is not worth one;
-	// it may not grow past that. The limit is 1120 rather than 1010 because the
+	// it may not grow past that. The limit is 1230 rather than 1010 because the
 	// prompt also says what is not worth a search (a file, an outside source, a
 	// tool's state right now) and to write what a diagnosis found in the turn
 	// it was found: the last turn of a session has no turn after it to be
-	// looked back over from.
-	if n := len([]rune(Note)); n > 1120 {
+	// looked back over from; and holds writes to what is evidenced (no guess as
+	// a fact, no one-off choice as a habit) and to say where a memory came from
+	// (--source), which an agent writes only if the prompt shows it.
+	if n := len([]rune(Note)); n > 1230 {
 		t.Fatalf("the prompt is %d characters: it goes in front of every session", n)
 	}
 }
@@ -271,17 +273,19 @@ func TestTheReviewsAskAndLetGo(t *testing.T) {
 	for name, text := range map[string]string{"LastTurn": LastTurn, "TurnEnd": TurnEnd} {
 		for _, want := range []string{write, "memory confirm", "--outcome verified", "--supersedes", "contradicted",
 			"用户要你记住的，一定记", "就不记", "没纠正、没拍板", "不要为此再去查", "不是用户",
-			"写前先 `memory search`", "查重，不是第二问的确认", "不要新开一条", "排查出根因、试出可行做法不算顺利，要记"} {
+			"写前先 `memory search`", "查重，不是第二问的确认", "不要新开一条", "排查出根因、试出可行做法不算顺利，要记",
+			"用到且没发现问题就", "只是用过不算核实"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("%s lacks %q:\n%s", name, want, text)
 			}
 		}
 		// A review comes with every turn, so it stays one sentence per question;
-		// 660 (LastTurn) or 670 (TurnEnd) characters is that with the three ways a
+		// 710 (LastTurn) or 720 (TurnEnd) characters is that with the three ways a
 		// memory can be wrong, the turns that need no write (and that a diagnosis
 		// or a way that worked out is not one), and the search before a write
-		// that keeps one topic from piling up.
-		if n := len([]rune(text)); (name == "LastTurn" && n > 660) || (name == "TurnEnd" && n > 670) {
+		// that keeps one topic from piling up, and the line that using a memory is
+		// not checking it.
+		if n := len([]rune(text)); (name == "LastTurn" && n > 710) || (name == "TurnEnd" && n > 720) {
 			t.Fatalf("%s is %d characters: it comes with every turn", name, n)
 		}
 	}

@@ -74,6 +74,21 @@ func OpenForRead(path string) (*Store, error) {
 func (s *Store) ReadOnly() error { return s.readOnly }
 
 func openWritable(path string) (*Store, error) {
+	db, err := connect(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := prepare(db); err != nil {
+		db.Close()
+		return nil, &UnavailableError{Path: path, Step: "prepare the memory database", Err: err}
+	}
+	return &Store{db: db, now: now}, nil
+}
+
+// connect opens the database file for reading and writing, creating its
+// directory and the file, but not yet bringing its schema up to date: that is
+// [prepare], which [openWritable] and [Migrate] each run.
+func connect(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, &UnavailableError{Path: path, Step: "create the memory directory", Err: err}
 	}
@@ -89,11 +104,7 @@ func openWritable(path string) (*Store, error) {
 		return nil, &UnavailableError{Path: path, Step: "open the memory database", Err: err}
 	}
 	db.SetMaxOpenConns(1)
-	if err := prepare(db); err != nil {
-		db.Close()
-		return nil, &UnavailableError{Path: path, Step: "prepare the memory database", Err: err}
-	}
-	return &Store{db: db, now: now}, nil
+	return db, nil
 }
 
 // openReadOnly opens an existing database for reading. A WAL database needs
@@ -111,8 +122,11 @@ func openReadOnly(path string) (*Store, error) {
 			continue
 		}
 		db.SetMaxOpenConns(1)
+		// The columns the store reads, not just the table: a database from
+		// before a column was added is readable only once it has been upgraded,
+		// which needs a place it can be written (see [Migrate]).
 		var n int
-		if err := db.QueryRow("SELECT COUNT(*) FROM memories").Scan(&n); err != nil {
+		if err := db.QueryRow("SELECT COUNT(source) FROM memories").Scan(&n); err != nil {
 			db.Close()
 			last = err
 			continue
@@ -134,7 +148,9 @@ func now() uint64 { return uint64(max(time.Now().Unix(), 0)) }
 // as katakana) and has three-character windows.
 // 3: the command log. Only a table was added, but the index is built again all
 // the same: an upgrade has one step, and it is cheap.
-const schemaVersion = 3
+// 4: memories.source, who a memory came from (the person, the agent's own
+// inference, an outside source); see [addSource].
+const schemaVersion = 4
 
 // prepare brings a database to the current schema: creating what is missing
 // and upgrading what is old, and only when it is not already.
@@ -149,6 +165,9 @@ func prepare(db *sql.DB) error {
 		}
 	}
 	if err := dropTitles(db); err != nil {
+		return fmt.Errorf("could not upgrade the memory database: %w", err)
+	}
+	if err := addSource(db); err != nil {
 		return fmt.Errorf("could not upgrade the memory database: %w", err)
 	}
 	if version < schemaVersion {
@@ -224,6 +243,8 @@ const schema = `
 -- supersedes names the memory this one replaced, set once, when it is
 -- written; whether a memory is replaced follows from the state of the ones
 -- that name it (see replaced in record.go), so nothing is kept on the old row.
+-- source is who the memory came from (user, inferred or external); NULL where
+-- that was never said, as in every memory written before the column existed.
 CREATE TABLE IF NOT EXISTS memories (
 	id          INTEGER PRIMARY KEY AUTOINCREMENT,
 	content     TEXT NOT NULL,
@@ -233,7 +254,8 @@ CREATE TABLE IF NOT EXISTS memories (
 	project     TEXT,
 	supersedes  INTEGER,
 	state       TEXT NOT NULL DEFAULT 'active',
-	created_at  INTEGER NOT NULL
+	created_at  INTEGER NOT NULL,
+	source      TEXT
 );
 CREATE INDEX IF NOT EXISTS memories_by_state ON memories (state, created_at);
 CREATE INDEX IF NOT EXISTS memories_by_supersedes ON memories (supersedes);

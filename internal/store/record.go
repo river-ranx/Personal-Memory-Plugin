@@ -24,6 +24,20 @@ const (
 // Kinds is every kind, in the order a client lists them.
 var Kinds = []string{KindPreference, KindFact, KindRule, KindDecision, KindPractice}
 
+// The three sources: where what a memory says came from. A memory that names
+// none is of unknown source — as every memory written before the column
+// existed is — which says nothing either way, and is not the same as the
+// person's own word. An inference written down as the person's word, and
+// quoted again by later sessions, is how a guess ends up a settled fact.
+const (
+	SourceUser     = "user"     // the person said it
+	SourceInferred = "inferred" // the agent concluded it, from what was said or seen
+	SourceExternal = "external" // taken from a document, a site, a system: outside the conversation
+)
+
+// Sources is every source, in the order a client lists them.
+var Sources = []string{SourceUser, SourceInferred, SourceExternal}
+
 // Confidence levels. A memory starts observed; three verifications make it
 // verified, and a contradiction takes that back.
 const (
@@ -61,6 +75,8 @@ type Record struct {
 	// Confidence is observed or verified.
 	Confidence string
 	Project    *string
+	// Source is where it came from (see [Sources]); empty where never said.
+	Source string
 	// SupersededBy is the memory that replaced this one, while that memory is
 	// in use (active): see [replaced].
 	SupersededBy *int64
@@ -78,6 +94,10 @@ type Draft struct {
 	Kind     string
 	Keywords []string
 	Project  *string
+	// Source is where the text came from (see [Sources]); empty if not said. It
+	// is never inherited from a memory this one supersedes: new text has its own
+	// source, and one left unsaid is unknown, not the old one's.
+	Source string
 	// Supersedes is the active memory this one replaces.
 	Supersedes *int64
 }
@@ -127,6 +147,10 @@ func (d Draft) normalize() (Draft, error) {
 	if !slices.Contains(Kinds, d.Kind) {
 		return d, invalid("kind must be one of %s", strings.Join(Kinds, ", "))
 	}
+	d.Source = strings.ToLower(strings.TrimSpace(d.Source))
+	if d.Source != "" && !slices.Contains(Sources, d.Source) {
+		return d, invalid("source must be one of %s", strings.Join(Sources, ", "))
+	}
 	d.Keywords = cleanKeywords(d.Keywords)
 	return d, nil
 }
@@ -172,7 +196,7 @@ const replaced = supersededBy + ` IS NOT NULL`
 
 // recordColumns is what scanRecord reads, prefixed for a join.
 const recordColumns = `m.id, m.content, m.kind, m.keywords, m.confidence, m.project,
-       ` + supersededBy + `, m.state, m.created_at`
+       ` + supersededBy + `, m.state, m.created_at, m.source`
 
 type scanner interface{ Scan(...any) error }
 
@@ -181,11 +205,11 @@ func scanRecord(row scanner, extra ...any) (Record, error) {
 	var (
 		id, createdAt                              int64
 		content, kind, keywords, confidence, state string
-		project                                    sql.NullString
+		project, source                            sql.NullString
 		supersededBy                               sql.NullInt64
 	)
 	dest := append([]any{&id, &content, &kind, &keywords, &confidence, &project,
-		&supersededBy, &state, &createdAt}, extra...)
+		&supersededBy, &state, &createdAt, &source}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return Record{}, err
 	}
@@ -196,6 +220,7 @@ func scanRecord(row scanner, extra ...any) (Record, error) {
 		Keywords:     strings.Fields(keywords),
 		Confidence:   confidence,
 		Project:      nullString(project),
+		Source:       source.String,
 		SupersededBy: optionalInt(supersededBy),
 		State:        state,
 		CreatedAt:    nonNegative(createdAt),

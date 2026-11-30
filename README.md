@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 
 **自动升级**：任何 `memory` 命令运行时（包括 Hook），每天最多一次，在后台另起一个进程检查最新发布；有新版就下载、
 校验 SHA256、替换程序，再用新程序给已装的 Agent 重装 skill 和 Hook。命令本身不等它。上次检查的结果在
-`~/.memory/update-check`。`MEMORY_AUTO_UPDATE=off` 关掉自动检查；`memory update` 立即手动升级；`memory version`
+`~/.memory/update-check`。`MEMORY_AUTO_UPDATE=off` 关掉自动检查；`memory update` 立即手动升级（并迁移数据库）；`memory migrate` 只迁移数据库；`memory version`
 看当前版本。从源码编译的版本（`dev`）不会自动升级。
 
 卸载：`memory uninstall claude codex antigravity && rm ~/.local/bin/memory`（记忆库不删，要删就删 `~/.memory`）。
@@ -118,10 +118,26 @@ memory --help | memory <命令> --help
 ## 存储
 
 一个 SQLite 文件，四张表。建表只在 `PRAGMA user_version` 低于代码里的 `schemaVersion` 时做一次，
-已是最新的库打开时不写任何东西（搜索因此能在写不了的目录里启动，多个读命令也不再为一个写锁排队）；
-唯一的迁移是去掉早期的标题列（见「写入」），先在事务外看有没有该列，有才开写事务：
+已是最新的库打开时不写任何东西（搜索因此能在写不了的目录里启动，多个读命令也不再为一个写锁排队）。
 
-- `memories`：记忆本身；`supersedes` 指向它取代的那条，写入后不再改。
+**迁移**：每个迁移都是一个幂等的小函数，先在事务外看列在不在，要改才开写事务，事务里再看一次（两个进程可能同时打开旧库）：
+去掉早期的标题列（`dropTitles`，见「写入」）；加 `memories.source`（`addSource`，v4）。旧记忆的 `source` 是 NULL，表示
+「来源未知」，不会替它们猜一个。什么时候迁移：
+
+- **任何能写的命令打开库时**，也就是升级后的第一条命令（包括只读的 `search`/`show`/`list`，它们先按可写打开）自动迁移，
+  不用另跑脚本。库所在目录不可写时旧库迁移不了，也不会按新结构去读：命令答 `memory unavailable`（退出码 2），写明原因。
+- **`memory update`**：装好新版本后，用新程序跑 `memory migrate`（旧程序不认识新结构），再给已装的 Agent 重装 skill 和 Hook；
+  没有新版本、或更新失败（比如源码编译的 `dev`）时，也用当前这份程序迁移一次。
+- **`memory migrate`**：手动迁移并说明做了什么——新建（`Created …`）、`Upgraded … from schema v3 to v4`、`up to date`。
+  幂等，随时可跑；库不存在就新建。
+
+旧程序能打开已迁移的新库（多出来的列它不读，写入时留空），所以几台机器、几个版本交替用同一个库不会出错。
+
+### 表
+
+- `memories`：记忆本身；`supersedes` 指向它取代的那条，写入后不再改；`source` 是内容的来源 `user | inferred | external`，
+  为 NULL 表示没说过。`memory add/edit --source` 写它，头部只对 `inferred` 标出来（推断的不是用户的话），其余不算异常；
+  `--json` 有就带上。改写（`--supersedes`）不继承旧的 `source`：新正文有它自己的来源。
 - `memory_events`：每条记忆怎么被用的——被搜到、用过、核对过、被反驳。次数、最近一次使用、衰减都从这里算；
   180 天前的「被搜到」在写入时顺带清理（每条保留最近一次）。
 - `command_log`：命令日志，每次 `memory` 命令跑完留一行——`at`、`command`（search/add/edit/confirm/show/list/archive/restore/delete）、

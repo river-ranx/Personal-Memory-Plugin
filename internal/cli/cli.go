@@ -44,7 +44,7 @@ const ExitUnavailable = 2
 // Main runs one command and returns the process's exit code. Any command but
 // those that set memory up starts the daily background update check, if due.
 func Main(args []string, env Env) int {
-	if len(args) > 0 && !slices.Contains([]string{"update", "install", "uninstall"}, args[0]) {
+	if len(args) > 0 && !slices.Contains([]string{"update", "install", "uninstall", "migrate"}, args[0]) {
 		if path, err := DBPath(env.Getenv); err == nil {
 			update.Due(filepath.Dir(path), env.Getenv)
 		}
@@ -124,6 +124,15 @@ func dispatch(args []string, env Env) error {
 		return nil
 	case "update":
 		return selfUpdate(args[1:], env)
+	case "migrate":
+		if len(args) != 1 {
+			return errors.New("usage: memory migrate (it takes no arguments)")
+		}
+		path, err := DBPath(env.Getenv)
+		if err != nil {
+			return err
+		}
+		return migrateDatabase(path, env.Stdout)
 	case "hook":
 		if len(args) != 3 {
 			return errors.New("usage: memory hook <agent> <event> (the agents' hook configs call this)")
@@ -191,9 +200,33 @@ func dispatch(args []string, env Env) error {
 	return err
 }
 
-// selfUpdate is `memory update`: upgrade to the latest release now, then set
-// up again, with the new binary, every agent memory is installed for. With
-// --background (how the daily check runs it) it says nothing.
+// migrateDatabase is `memory migrate`: bring the database at path to the schema
+// this build reads and writes, and say what that took. Any command that can
+// write does it on opening, so this is for doing it on purpose.
+func migrateDatabase(path string, out io.Writer) error {
+	m, err := store.Migrate(path)
+	if err != nil {
+		return err
+	}
+	switch {
+	case m.From == 0:
+		fmt.Fprintf(out, "Created the memory database at %s (schema v%d).\n", path, m.To)
+	case m.Changed():
+		fmt.Fprintf(out, "Upgraded the memory database from schema v%d to v%d.\n", m.From, m.To)
+	default:
+		fmt.Fprintf(out, "The memory database is up to date (schema v%d).\n", m.To)
+	}
+	return nil
+}
+
+// selfUpdate is `memory update`: upgrade to the latest release now, then, with
+// the new binary, upgrade the database's schema to the one it reads (the old
+// binary cannot: it does not know the new schema) and set up again every agent
+// memory is installed for. With --background (how the daily check runs it) it
+// says nothing. Where there was no newer release, or the update failed, the
+// database is brought up to this build's schema all the same, since that is
+// the other time it is asked for: `memory update` is how a person makes sure
+// everything is current.
 func selfUpdate(args []string, env Env) error {
 	out := env.Stdout
 	if slices.Contains(args, "--background") {
@@ -210,15 +243,31 @@ func selfUpdate(args []string, env Env) error {
 	if err != nil {
 		return err
 	}
-	return update.Run(filepath.Dir(path), exe, out, func(newExe string) error {
+	migratedByNew := false
+	err = update.Run(filepath.Dir(path), exe, out, func(newExe string) error {
+		migratedByNew = true
+		cmd := exec.Command(newExe, "migrate")
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("the new version could not upgrade the memory database (the next memory command will try again): %w", err)
+		}
 		agents := install.Installed(env.Getenv)
 		if len(agents) == 0 {
 			return nil
 		}
-		cmd := exec.Command(newExe, append([]string{"install"}, agents...)...)
+		cmd = exec.Command(newExe, append([]string{"install"}, agents...)...)
 		cmd.Stdout, cmd.Stderr = out, out
 		return cmd.Run()
 	})
+	if migratedByNew {
+		return err
+	}
+	// No newer release, or the update could not be made (a build from source,
+	// no network): this build's schema is still what the database should be at.
+	if mErr := migrateDatabase(path, out); mErr != nil {
+		return errors.Join(err, mErr)
+	}
+	return err
 }
 
 // usageError is a command used wrongly; the answer to it carries the
@@ -325,6 +374,10 @@ func (c command) add() error {
 		Content: content, Kind: c.flags.one("kind"),
 		Keywords: splitWords(append(c.flags.all("keywords"), c.flags.all("keyword")...)), Project: c.project(),
 	}
+	var err error
+	if d.Source, err = c.source(); err != nil {
+		return err
+	}
 	if v := c.flags.one("supersedes"); v != "" {
 		id, err := parseID(v)
 		if err != nil {
@@ -343,7 +396,6 @@ func (c command) add() error {
 	// prefers…" stored as a fact, flagged out of date after a quarter. So a new
 	// memory names it; one that supersedes another keeps that one's.
 	var m store.Record
-	var err error
 	// How long ago the memory being replaced was written, before it is replaced.
 	replacedAge := time.Duration(-1)
 	if d.Supersedes != nil {
@@ -582,6 +634,9 @@ func (c command) edit() error {
 			return err
 		}
 	}
+	if e.Source, err = c.source(); err != nil {
+		return err
+	}
 	if text := c.flags.one("content"); text != "" {
 		if text == "-" {
 			b, err := io.ReadAll(c.env.Stdin)
@@ -609,8 +664,8 @@ func (c command) edit() error {
 			return usageErr("--add-keywords needs the words to add")
 		}
 	}
-	if e.Content == nil && e.Kind == "" && e.Keywords == nil && e.AddKeywords == nil {
-		return usageErr("edit needs something to change: --kind, --keywords, --add-keywords or --content")
+	if e.Content == nil && e.Kind == "" && e.Source == "" && e.Keywords == nil && e.AddKeywords == nil {
+		return usageErr("edit needs something to change: --kind, --source, --keywords, --add-keywords or --content")
 	}
 	m, err := c.s.Update(id, e)
 	var duplicate *store.Duplicate
@@ -804,6 +859,17 @@ func (c command) kind() (string, error) {
 	return k, nil
 }
 
+// source reads --source: where what the memory says came from. A misuse if it
+// is not one of the three, answered with them, since a mistyped one stored
+// as it was typed would be a source no one can tell apart from none.
+func (c command) source() (string, error) {
+	v := strings.ToLower(strings.TrimSpace(c.flags.one("source")))
+	if v != "" && !slices.Contains(store.Sources, v) {
+		return "", usageErr("--source must be one of %s", strings.Join(store.Sources, ", "))
+	}
+	return v, nil
+}
+
 func (c command) ids(missing string) ([]int64, error) {
 	if len(c.args) == 0 {
 		return nil, usageErr("%s", missing)
@@ -836,6 +902,8 @@ type memoryView struct {
 	Keywords   []string `json:"keywords"`
 	Written    string   `json:"written"`
 	Confidence string   `json:"confidence"`
+	// Source is where it came from; left out where it was never said.
+	Source string `json:"source,omitempty"`
 	// Counts are always present: a zero is a fact an agent reads, and a key
 	// left out looks like a field the store does not have.
 	Uses         int     `json:"uses"`
@@ -851,7 +919,7 @@ type memoryView struct {
 func view(h store.Hit) memoryView {
 	v := memoryView{
 		ID: h.ID, Kind: h.Kind, Content: h.Content, Keywords: orEmptyStrings(h.Keywords), Written: day(h.CreatedAt),
-		Confidence: h.Confidence, Verified: h.Verified, Contradicted: h.Contradicted,
+		Confidence: h.Confidence, Source: h.Source, Verified: h.Verified, Contradicted: h.Contradicted,
 		Uses: h.Uses, LastUsed: lastUsed(h.LastUsed),
 		Archived: h.State == store.StateArchived, Decay: h.Decay,
 	}
@@ -913,7 +981,7 @@ func views(hits []store.Hit) []memoryView {
 //	论文引用一律用 GB/T 7714 著者-出版年制；导师说过不要脚注。
 //
 // Besides the id, kind and age, the header names only what is out of the
-// ordinary: a confidence above observed; a contradiction; another
+// ordinary: a confidence above observed; an inference; a contradiction; another
 // project's directory; a replacement; an archive; no use for a quarter.
 func (c command) printAll(hits []store.Hit, asked *string) {
 	now := time.Now()
@@ -925,6 +993,11 @@ func (c command) printAll(hits []store.Hit, asked *string) {
 		parts = append(parts, fmt.Sprintf("written %s (%s)", ago(h.CreatedAt, now), day(h.CreatedAt)))
 		if h.Confidence != store.ConfidenceObserved {
 			parts = append(parts, h.Confidence)
+		}
+		// What the agent concluded itself is not the person's word, and a later
+		// session should not take it for that; the other sources are not unusual.
+		if h.Source == store.SourceInferred {
+			parts = append(parts, store.SourceInferred)
 		}
 		if h.Contradicted > 0 {
 			parts = append(parts, fmt.Sprintf("contradicted %dx", h.Contradicted))

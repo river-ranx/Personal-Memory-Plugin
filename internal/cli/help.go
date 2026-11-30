@@ -133,7 +133,8 @@ func (sp spec) helpText(name string) string {
 // kindGuide is how to choose a kind: in the help of add, and in the answer to
 // an add that names none. It is chosen by how a later session should treat the
 // memory, so each line says that.
-const kindGuide = `  rule        must be followed; not following it is a mistake
+const kindGuide = `  rule        a standing constraint: follow it while its situation holds;
+              what the person says now overrides it
   decision    a choice that was made, and why; learn the reason before overturning it
   preference  how the person likes things done — their habits, taste, corrections
               (a fact about the person's liking is a preference, not a fact)
@@ -208,6 +209,7 @@ EXAMPLES
 		flags: []flagSpec{
 			{"kind", "KIND", "rule | decision | preference | practice | fact — required, unless --supersedes; see KINDS"},
 			{"keywords", "a,b,c", "words to find it by that the text lacks, at most 10 (comma or space separated; --keyword is the same and may repeat); see KEYWORDS"},
+			{"source", "SOURCE", "user | inferred | external — where it came from; see SOURCES"},
 			{"supersedes", "ID", "the memory this one replaces; see SUPERSEDING"},
 		},
 		needs:   []string{"kind"}, // but a memory that supersedes another keeps its kind
@@ -228,6 +230,17 @@ TEXT
 KINDS (--kind; required for a new memory)
   Choose by how a later session should treat it:
 ` + kindGuide + `
+
+SOURCES (--source; optional, but say it when you know it)
+  Where what the memory says came from:
+    user       the person said it, in their words or plainly meant it
+    inferred   you concluded it — from what was said, or what you saw
+    external   taken from a document, a site, a system: outside the conversation
+  If you are not sure whether the person said it, it is inferred. A source left
+  out is "unknown", which is not the person's word; memories written before this
+  option existed have none. A result's header shows "inferred" and nothing for the
+  others. A later session treats an inference as a lead, not as what the person
+  wants; correct a wrong one in place with memory edit <id> --source ….
 
 KEYWORDS (--keywords a,b,c; give them unless the text already holds every
 word someone would search with)
@@ -298,6 +311,7 @@ EXAMPLES
 		args:    "<id>",
 		flags: []flagSpec{
 			{"kind", "KIND", "the kind it should have had: rule | decision | preference | practice | fact"},
+			{"source", "SOURCE", "where it came from: user | inferred | external"},
 			{"keywords", "a,b,c", "replace its keywords with these, at most 10 (--keyword is the same and may repeat); `--keywords -` clears them"},
 			{"add-keywords", "a,b,c", "add these to the keywords it has, keeping them (a word it has already is not repeated; at most 10 in all; --add-keyword is the same)"},
 			{"content", "TEXT", "replace its text (give \"-\" to read it from stdin)"},
@@ -496,13 +510,32 @@ USAGE
 Asks GitHub for the latest release; if it is newer than this one, downloads it,
 checks it against the release's SHA256SUMS, puts it in place of this binary and
 has it set up again every agent memory is installed for, so the skill and the
-hooks change with it. Memories are not touched.
+hooks change with it. Memories are not touched; the database's schema is
+upgraded by the new version first (see memory migrate), and, when there is no
+newer release, by this one.
 
 Memory does this by itself: when any memory command runs, at most once a day, it
 starts the same check in the background and does not wait for it. What came of
 the last check is in update-check beside the database. MEMORY_AUTO_UPDATE=off
 turns the background check off. A build from source (memory version says dev)
 never updates itself. A person runs this; an agent has no need to.`,
+	"migrate": `memory migrate — bring the database's schema up to this build's
+
+USAGE
+  memory migrate
+
+Creates the memory database if there is none, and upgrades an older one to the
+schema this build reads and writes (today: version 4, which added where each
+memory came from). No memory is rewritten: a column is added, empty for the
+memories already there. It says what it did: created, upgraded from vN to vM,
+or already up to date.
+
+You rarely need it. Every command that can write upgrades the database when it
+opens it, so the first command after an upgrade does it, and memory update runs
+it with the new version as soon as that is in place. A command that only reads
+cannot upgrade a database in a directory that is not writable: it answers
+"memory unavailable" until the directory is, or MEMORY_HOME points at one that
+is. A person runs this; an agent has no need to.`,
 	"hook": `memory hook — what an agent's hook configuration calls
 
 USAGE
@@ -533,6 +566,7 @@ COMMANDS
 	}
 	b.WriteString(`  install, uninstall, hook   set up or remove the skill and hooks (for a person, not an agent)
   update, version            upgrade to the latest release now; print this build's version
+  migrate                    bring the database's schema up to this build's (for a person, not an agent)
 
 Everything about one command — flags, what it prints, what its answers mean,
 examples:   memory <command> --help      (or: memory help <command>)
@@ -540,7 +574,7 @@ examples:   memory <command> --help      (or: memory help <command>)
 TYPICAL USE
   memory search 报销 流程 OA          before a task, or when something may have come up before
   memory add "季度复盘材料先给王总过目再发全员" --kind preference --keywords 汇报,review,季报
-  memory confirm 12                   you used #12 and it held up
+  memory confirm 12                   you used #12 and it held up (using is not verifying)
   memory add "<new text>" --supersedes 12   what #12 says has changed
   memory edit 12 --kind preference    #12 was written with the wrong kind: fixed in place
 
@@ -552,13 +586,14 @@ READING RESULTS
   The header reads #id · kind · when it was written, and then only what
   is unusual:
       verified             checked on several days: more likely right, still no guarantee
+      inferred             the writer concluded it; the person did not say it (see SOURCES in add)
       contradicted 2x      reported wrong twice: check before relying on it
       may be out of date   a fact written 90+ days ago: how things were, maybe not now
       /some/directory      written from another working directory: does it apply here?
       superseded by #13    replaced by a newer memory (list and show only)
       archived             not returned by search (list and show only)
       unused for 90+ days  nobody has used it for a quarter: check it
-  Kinds: rule = follow it · decision = learn the reason before overturning it ·
+  Kinds: rule = follow it while it still applies · decision = learn the reason before overturning it ·
   preference = adapt to it · practice = a way to do it · fact = how things were
   when written (it can be stale: look at its age).
 
@@ -612,7 +647,7 @@ func helpFor(topic []string) (string, error) {
 	if text, ok := otherHelp[topic[0]]; ok {
 		return text + "\n", nil
 	}
-	return "", fmt.Errorf("no help for %q. Commands: %s, install, uninstall, hook, update", topic[0], strings.Join(commandOrder, ", "))
+	return "", fmt.Errorf("no help for %q. Commands: %s, install, uninstall, hook, update, migrate", topic[0], strings.Join(commandOrder, ", "))
 }
 
 // wantsHelp is whether the arguments ask for help.

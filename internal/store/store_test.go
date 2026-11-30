@@ -504,3 +504,44 @@ func TestAnIndexCutTheOldWayIsBuiltAgain(t *testing.T) {
 		s.Close()
 	}
 }
+
+// A memory says where it came from, or says nothing: the source is one of the
+// three, and one left out is unknown rather than the person's word.
+func TestAMemoryKeepsItsSource(t *testing.T) {
+	s := open(t)
+	a := write(t, s, Draft{Content: "周报先给组长过目再发全组", Kind: KindPreference, Source: " User "})
+	b := write(t, s, Draft{Content: "回归大概率是缓存没清", Kind: KindFact, Source: SourceInferred})
+	c := write(t, s, Draft{Content: "接口文档说限流是每分钟六十次", Kind: KindFact})
+	for id, want := range map[int64]string{a.ID: SourceUser, b.ID: SourceInferred, c.ID: ""} {
+		got, err := s.Entry(id)
+		if err != nil || got.Source != want {
+			t.Fatalf("%d: source %q, want %q (%v)", id, got.Source, want, err)
+		}
+	}
+	if _, err := s.Write(Draft{Content: "周报先给组长过目再发全员", Kind: KindPreference, Source: "guess"}); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "user, inferred, external") {
+		t.Fatalf("an unknown source: %v", err)
+	}
+}
+
+// Editing the source corrects it in place, and editing anything else leaves it
+// as it was. A rewrite does not inherit it: new text has its own source, and an
+// agent's rewording of what the person said must not go on as the person's word.
+func TestTheSourceIsEditedInPlaceAndNotInherited(t *testing.T) {
+	s := open(t)
+	a := write(t, s, Draft{Content: "回归大概率是缓存没清", Kind: KindFact, Source: SourceInferred})
+	got, err := s.Update(a.ID, Edit{Kind: KindPractice})
+	if err != nil || got.Source != SourceInferred {
+		t.Fatalf("an edit of the kind lost the source: %+v %v", got, err)
+	}
+	got, err = s.Update(a.ID, Edit{Source: SourceExternal})
+	if err != nil || got.Source != SourceExternal || got.ID != a.ID {
+		t.Fatalf("an edit of the source: %+v %v", got, err)
+	}
+	if _, err := s.Update(a.ID, Edit{Source: "guess"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an unknown source: %v", err)
+	}
+	b := write(t, s, Draft{Content: "回归确认是缓存没清，清掉后恢复", Supersedes: &a.ID})
+	if b.Source != "" || b.Kind != KindPractice {
+		t.Fatalf("a rewrite: source %q kind %q: the source is not inherited, the kind is", b.Source, b.Kind)
+	}
+}
