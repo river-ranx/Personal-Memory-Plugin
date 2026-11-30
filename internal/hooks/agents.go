@@ -49,14 +49,20 @@ func Run(agent, event string, in io.Reader, out, errw io.Writer, getenv func(str
 	var p payload
 	readable := json.Unmarshal(raw, &p) == nil
 	var answer any
+	cwd := ""
+	if readable {
+		cwd = p.Cwd
+	}
 	switch {
 	case !slices.Contains(Events[agent], event):
 		fmt.Fprintf(errw, "memory hook %s %s: not an event memory answers (agents and events: %v)\n", agent, event, Events)
-	case event == sessionStartEvent:
-		cwd := ""
-		if readable {
-			cwd = p.Cwd
+	case Decide(cwd, getenv).Off:
+		// Switched off (see switch.go): nothing is said. Antigravity's Stop is
+		// the one event that is answered with a word, to let the agent stop.
+		if event == stopEvent {
+			answer = map[string]any{"decision": "stop"}
 		}
+	case event == sessionStartEvent:
 		answer = sessionStart(agent, cwd)
 	case event == promptEvent:
 		answer = lastTurn(p, getenv)

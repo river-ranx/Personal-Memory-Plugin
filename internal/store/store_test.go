@@ -545,3 +545,79 @@ func TestTheSourceIsEditedInPlaceAndNotInherited(t *testing.T) {
 		t.Fatalf("a rewrite: source %q kind %q: the source is not inherited, the kind is", b.Source, b.Kind)
 	}
 }
+
+// scoreFrom is the score of the one memory a search from asked finds.
+func scoreFrom(t *testing.T, s *Store, asked string) float64 {
+	t.Helper()
+	hits, err := s.Search("发版 release", &asked, 5)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("%v %d", err, len(hits))
+	}
+	return hits[0].Score
+}
+
+// confirmDays reports a memory used on three different days from project (nil
+// for none), so each report counts: a memory is reported once a day.
+func confirmDays(t *testing.T, s *Store, id int64, project *string) {
+	t.Helper()
+	for day := range 3 {
+		setClock(s, 1_800_000_000+uint64(day)*86400)
+		if _, err := s.ConfirmIn(project, []int64{id}, OutcomeUsed, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setClock(s, 1_800_000_000+3*86400)
+}
+
+// What a memory proved in one project is worth less in another: the same
+// reports lower its rank when they came from somewhere else than where it is
+// asked from, and not at all when they came from here or from nowhere.
+func TestUsesAwayFromTheAskingProjectLowerTheRank(t *testing.T) {
+	owner, elsewhere, here := "/work/owner", "/work/elsewhere", "/work/asking"
+	draft := Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Kind: KindRule, Project: &owner}
+
+	unknown, away, local := open(t), open(t), open(t)
+	confirmDays(t, unknown, write(t, unknown, draft).ID, nil)
+	confirmDays(t, away, write(t, away, draft).ID, &elsewhere)
+	confirmDays(t, local, write(t, local, draft).ID, &here)
+
+	base, lowered, same := scoreFrom(t, unknown, here), scoreFrom(t, away, here), scoreFrom(t, local, here)
+	if !(lowered < base) {
+		t.Fatalf("uses from elsewhere %v, not lower than uses from nowhere %v", lowered, base)
+	}
+	if !near(same, base) {
+		t.Fatalf("uses from the asking project %v, want as from nowhere %v", same, base)
+	}
+}
+
+// A global memory has no project to be away from: wherever it is used, it counts.
+func TestAGlobalMemorysUsesAreNeverAway(t *testing.T) {
+	elsewhere, here := "/work/elsewhere", "/work/asking"
+	draft := Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Kind: KindRule, Global: true}
+	unknown, away := open(t), open(t)
+	confirmDays(t, unknown, write(t, unknown, draft).ID, nil)
+	confirmDays(t, away, write(t, away, draft).ID, &elsewhere)
+	if a, b := scoreFrom(t, unknown, here), scoreFrom(t, away, here); !near(a, b) {
+		t.Fatalf("a global memory's uses were discounted: %v vs %v", b, a)
+	}
+}
+
+// An event says where it was reported from, normalized; none is stored as NULL.
+func TestAnEventKeepsTheProjectItWasReportedFrom(t *testing.T) {
+	s := open(t)
+	r := write(t, s, Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Kind: KindRule})
+	from := "/work/a/../a"
+	if _, err := s.ConfirmIn(&from, []int64{r.ID}, OutcomeUsed, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, s, `SELECT COUNT(*) FROM memory_events WHERE kind = 'used' AND project = '/work/a'`); n != 1 {
+		t.Fatalf("%d events with the project", n)
+	}
+	setClock(s, 1_800_000_000+2*86400)
+	if _, err := s.Confirm([]int64{r.ID}, OutcomeUsed, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, s, `SELECT COUNT(*) FROM memory_events WHERE kind = 'used' AND project IS NULL`); n != 1 {
+		t.Fatalf("%d events with no project", n)
+	}
+}

@@ -33,10 +33,36 @@ func addSource(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func hasColumn(q queryer, name string) (bool, error) {
+func hasColumn(q queryer, name string) (bool, error) { return hasColumnIn(q, "memories", name) }
+
+func hasColumnIn(q queryer, table, name string) (bool, error) {
 	var n int
-	err := q.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('memories') WHERE name = ?1`, name).Scan(&n)
+	err := q.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2`, table, name).Scan(&n)
 	return n > 0, err
+}
+
+// addEventProject upgrades a database from before an event said where it was
+// reported from: the column is added, empty (NULL, "not said") for every event
+// already there. Ranking reads an event with no project as one from anywhere,
+// so a memory keeps the standing its past uses gave it. Looked at first outside
+// a transaction, as [addSource] does.
+func addEventProject(db *sql.DB) error {
+	has, err := hasColumnIn(db, "memory_events", "project")
+	if err != nil || has {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if has, err = hasColumnIn(tx, "memory_events", "project"); err != nil || has {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE memory_events ADD COLUMN project TEXT`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Migration is what [Migrate] did to a database: the schema version it was

@@ -45,8 +45,8 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 
 ```sh
 memory search 报销 流程 OA [--limit N]
-memory add "<一句话>" --kind rule|decision|preference|practice|fact [--keywords a,b,c] [--supersedes ID]
-memory edit <id> [--kind K] [--keywords a,b,c | --add-keywords a,b,c] [--content TEXT]   # 原地改，id 不变
+memory add "<一句话>" --kind rule|decision|preference|practice|fact [--keywords a,b,c] [--supersedes ID] [--global]
+memory edit <id> [--kind K] [--keywords a,b,c | --add-keywords a,b,c] [--content TEXT] [--global]   # 原地改，id 不变
 memory confirm <id…> [--outcome used|verified|contradicted] [--note N]
 memory show <id> | list [--kind K] [--archived] [--limit N]
 memory archive <id…> | restore <id…> | delete <id…>
@@ -55,7 +55,8 @@ memory --help | memory <命令> --help
 
 - id 是自增数字，写 `12` 或 `#12`，删除后不复用。每个命令都接受 `--json` 和 `--project DIR`。
 - 项目就是调用时的工作目录：同一目录、它的子目录和上级目录算同一个项目，排在前面；别的项目的照样查得到，
-  并标出来自哪里。
+  并标出来自哪里。`--global` 写的记忆不属于任何项目：不加成、不打折，头部标 `global`，`list --project` 也会带上它们。
+  换到哪个项目都成立的结论（账号权限、工具脾气）用它；`--supersedes` 重写默认沿用旧项目，加 `--global` 才去掉。
 - 数据库位置用 `MEMORY_HOME` 改，默认 `~/.memory/memory.db`。
 - 退出码：0 做完了；1 没做成（输出说明原因）；**2 记忆库根本用不了**（打不开、或要写的命令写不进去）。
   2 不是“没有相关记忆”：错误里有路径、失败的步骤和这句提醒，Agent 应告诉用户，而不是当作查过了继续做。
@@ -151,7 +152,7 @@ memory --help | memory <命令> --help
 ## Hook
 
 **会话开始**注入一段提示词（基础部分是 `hooks.Note`，什么值得记、什么不记都写在这里）；载荷里有绝对路径 `cwd` 时，
-末尾另起一行说明本会话的工作目录，并让写入带 `--project <cwd>`，没有 `cwd` 或不是绝对路径时不加。之后**每一轮都会被回顾一次**：
+末尾另起一行说明本会话的工作目录，并让写入带 `--project <cwd>`（通用的结论改用 `--global`），没有 `cwd` 或不是绝对路径时不加。之后**每一轮都会被回顾一次**：
 这一轮有没有值得记的、有没有靠记忆做了事要 `confirm` 的。回顾不重复判断标准，只指回开头那段；写之前先查同一件事是否
 已有记忆，查到就取代或 `memory edit`，不要另开一条。查询词是原文里直接找得到的（类名、接口名、具体数值）就翻原文，
 同一话题本次会话查过就不再查。
@@ -187,6 +188,31 @@ Hook 不碰数据库、不留状态，任何情况都以 0 退出，不让 Agent
 | 信任 | 不需要 | 新 Hook 要先在 `/hooks` 里信任 | 不需要 |
 
 格式核对自 Codex 0.170 程序内嵌的 Hook JSON Schema 和 Antigravity（`agy` 1.5.12）内嵌的 Hook 文档。
+
+
+### 开关
+
+hook 可以整体关掉，也可以只在某个目录下关掉；关的是提醒，不是记忆本身（`memory` 命令照常能用，skill 也还在）。
+三种方式，先说话的生效：
+
+1. **环境变量 `MEMORY_HOOKS=on|off`**：由启动 agent 的人设置。某个 App 自己拉起 agent 时给子进程设上，进程结束它就失效，
+   不留残留，也不影响别处同时在跑的会话。
+2. **规则文件 `$MEMORY_HOME/hooks.rules`**（默认 `~/.memory`），每行 `off /某目录` 或 `on /某目录`。规则对该目录**及其子目录**生效，
+   不向上；多条同时命中取最具体的，所以能在关掉的目录里单独打开一个子目录。对 `/` 的规则就是全局。
+3. 都没说就是开。
+
+```sh
+memory hooks off                 # 当前目录及以下关闭
+memory hooks off ~/private       # 指定目录
+memory hooks off --all           # 全局关闭
+memory hooks on ~/private/open   # 在关闭的范围里单独打开
+memory hooks status [DIR]        # 此处开还是关、为什么、有哪些规则
+MEMORY_HOOKS=off claude -p "…"   # 只管这一次启动
+```
+
+关闭是全有或全无：会话开头不再注入提示，每轮也不再回顾（Antigravity 的 Stop 照旧答 `stop`，让它正常结束）。
+规则文件读不出来就当没有规则，hook 保持开启；取不到目录的会话只听 `/` 的规则。目录以 agent 每个事件里报告的 `cwd` 为准，
+会话中途换了目录就按新目录判断。更早的 `MEMORY_REVIEW=off` 保留，只关每轮回顾，不管会话开头那段。
 
 ## 开发
 

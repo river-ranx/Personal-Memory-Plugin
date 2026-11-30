@@ -94,6 +94,11 @@ type Draft struct {
 	Kind     string
 	Keywords []string
 	Project  *string
+	// Global writes the memory with no project, even over one that had a
+	// project (a rewrite keeps the old project unless told otherwise): what it
+	// says holds wherever the work is done, so ranking neither boosts it in one
+	// directory nor discounts it in another.
+	Global bool
 	// Source is where the text came from (see [Sources]); empty if not said. It
 	// is never inherited from a memory this one supersedes: new text has its own
 	// source, and one left unsaid is unknown, not the old one's.
@@ -125,7 +130,7 @@ func (d Draft) inherit(old Record) Draft {
 	// A memory rewritten from elsewhere keeps the project it belonged to: the
 	// working directory a command happens to run in says nothing about where
 	// the memory applies.
-	if d.Project == nil {
+	if d.Project == nil && !d.Global {
 		d.Project = old.Project
 	}
 	return d
@@ -133,6 +138,9 @@ func (d Draft) inherit(old Record) Draft {
 
 // normalize checks d and fills its defaults.
 func (d Draft) normalize() (Draft, error) {
+	if d.Global {
+		d.Project = nil
+	}
 	d.Content = strings.TrimFunc(d.Content, unicode.IsSpace)
 	if d.Content == "" {
 		return d, invalid("content is empty")

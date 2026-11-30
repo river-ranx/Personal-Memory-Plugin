@@ -11,7 +11,13 @@ import (
 // printed and what it reported.
 func callWith(env map[string]string, agent, event, payload string) (out, errw string) {
 	var o, e bytes.Buffer
-	Run(agent, event, strings.NewReader(payload), &o, &e, func(k string) string { return env[k] })
+	Run(agent, event, strings.NewReader(payload), &o, &e, func(k string) string {
+		// A test never reads the rules of whoever runs it.
+		if k == "MEMORY_HOME" && env[k] == "" {
+			return "/nonexistent/memory-home-for-tests"
+		}
+		return env[k]
+	})
 	return strings.TrimSpace(o.String()), strings.TrimSpace(e.String())
 }
 
@@ -86,7 +92,7 @@ func TestASessionStartsWithThePrompt(t *testing.T) {
 // where the memory belongs.
 func TestASessionNamesItsWorkingDirectory(t *testing.T) {
 	const cwd = "/work/x"
-	line := "本会话的工作目录是 /work/x；写记忆时加 --project /work/x，不要依赖 shell 当前目录（cd 到别处后会记错归属）。"
+	line := "本会话的工作目录是 /work/x；写记忆时加 --project /work/x，不要依赖 shell 当前目录（cd 到别处后会记错归属）；在哪个目录下都成立的（机器、账号、工具的通用结论）改用 --global，不加 --project。"
 	if got := workingDirectoryLine(cwd); got != line {
 		t.Fatalf("line: %q", got)
 	}

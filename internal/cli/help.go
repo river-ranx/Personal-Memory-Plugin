@@ -29,7 +29,7 @@ type spec struct {
 
 // everyCommand are the flags every command takes.
 var everyCommand = []flagSpec{
-	{"project", "DIR", "the working directory the memory belongs to (default: the current directory; its parent and subdirectories are the same project); it only affects ranking, and in `list` it filters"},
+	{"project", "DIR", "the working directory the memory belongs to (default: the current directory; its parent and subdirectories are the same project); it only affects ranking, and in `list` it filters (a global memory is kept)"},
 	{"json", "", "print the answer as JSON"},
 }
 
@@ -211,6 +211,7 @@ EXAMPLES
 			{"keywords", "a,b,c", "words to find it by that the text lacks, at most 10 (comma or space separated; --keyword is the same and may repeat); see KEYWORDS"},
 			{"source", "SOURCE", "user | inferred | external — where it came from; see SOURCES"},
 			{"supersedes", "ID", "the memory this one replaces; see SUPERSEDING"},
+			{"global", "", "it holds wherever the work is done, not only in this project; see SCOPE"},
 		},
 		needs:   []string{"kind"}, // but a memory that supersedes another keeps its kind
 		aliases: []string{"keyword"},
@@ -241,6 +242,18 @@ SOURCES (--source; optional, but say it when you know it)
   option existed have none. A result's header shows "inferred" and nothing for the
   others. A later session treats an inference as a lead, not as what the person
   wants; correct a wrong one in place with memory edit <id> --source ….
+
+SCOPE (--global; a memory belongs to the directory it is written from)
+  A memory is stored with the working directory it is written from, and ranks
+  higher there (and in the directories around it) than anywhere else. That is
+  right for how one repository is built or released, and wrong for what holds
+  on this machine whatever the project: which account has push rights, how a
+  tool behaves, a habit of the person. Write those with --global: they have no
+  project, so they are neither boosted in one directory nor discounted in
+  another, and the header says "global". If one text mixes both — a repository's
+  steps and a machine-wide trap — write two memories, the trap with --global.
+  A rewrite (--supersedes) keeps the old memory's project; add --global to
+  drop it.
 
 KEYWORDS (--keywords a,b,c; give them unless the text already holds every
 word someone would search with)
@@ -303,7 +316,8 @@ EXAMPLES
   memory add "论文引用一律用 GB/T 7714 著者-出版年制；导师说过不要脚注" --kind preference --keywords 参考文献,citation,脚注格式
   memory add "城镇化率一律用常住人口口径，因为统计年鉴 2018 年以前的户籍口径和之后不可比" --kind decision --keywords urbanization,户口,统计口径
   memory add "发版只走 release 分支，因为 main 不触发签名流水线" --kind rule --keywords 上线,发布,codesign,notarize
-  memory add "访谈稿统一由课题组自己转录，不再外包" --supersedes 12`,
+  memory add "访谈稿统一由课题组自己转录，不再外包" --supersedes 12
+  memory add "本机 git 凭证走 gh，默认账号没有该组织的推送权限，要先 gh auth switch" --kind practice --global`,
 		run: command.add,
 	},
 	"edit": {
@@ -315,6 +329,7 @@ EXAMPLES
 			{"keywords", "a,b,c", "replace its keywords with these, at most 10 (--keyword is the same and may repeat); `--keywords -` clears them"},
 			{"add-keywords", "a,b,c", "add these to the keywords it has, keeping them (a word it has already is not repeated; at most 10 in all; --add-keyword is the same)"},
 			{"content", "TEXT", "replace its text (give \"-\" to read it from stdin)"},
+			{"global", "", "drop its project: it holds wherever the work is done (see SCOPE in the help of add)"},
 		},
 		aliases: []string{"keyword", "add-keyword"},
 		help: `
@@ -356,6 +371,7 @@ EXAMPLES
   memory edit 12 --keywords 汇报,review,季报
   memory edit 12 --add-keywords 截屏,闪退
   memory edit 12 --keywords -
+  memory edit 12 --global
   memory edit 12 --content "周报先给组长过目再发全组，她要先核对数字"`,
 		run: command.edit,
 	},
@@ -536,6 +552,43 @@ it with the new version as soon as that is in place. A command that only reads
 cannot upgrade a database in a directory that is not writable: it answers
 "memory unavailable" until the directory is, or MEMORY_HOME points at one that
 is. A person runs this; an agent has no need to.`,
+	"hooks": `memory hooks — switch the hooks on or off, everywhere or for a directory
+
+USAGE
+  memory hooks off [DIR | --all]   stop the prompts, for DIR (default: here) and below, or everywhere
+  memory hooks on  [DIR | --all]   start them again
+  memory hooks status [DIR]        are they on at DIR (default: here), and why; the rules
+
+Off means no prompt when a session starts and no review of each turn: the agent
+is no longer reminded of its memory. It is not the memory switched off: the
+commands work, and an agent that is asked to search still can. Nothing is
+removed, and the skill stays installed. A person runs this; an agent does not
+switch its own reminders off.
+
+Three things decide, the first that says anything:
+  1. MEMORY_HOOKS=on|off in the environment of whoever started the agent. An app
+     that runs an agent sets it for the processes it starts, and it ends with
+     them: nothing to clean up, nothing left switched off by mistake.
+  2. The rules, in $MEMORY_HOME/hooks.rules (default ~/.memory), one per line:
+     "off /some/dir" or "on /some/dir". A rule holds for that directory and
+     everything below it, never for the ones above. The most specific rule that
+     holds wins, so a directory can be on inside one that is off. --all is the
+     rule for "/", which holds everywhere.
+  3. Otherwise they are on.
+A file that cannot be read is no rules: the hooks stay on. A session that does
+not say where it is only answers to the rule for everywhere.
+
+The directory is the one the agent reports with each event. If an agent reports
+another one later in a session, that one counts from then on, so a session can
+be on at its start and off later, or the other way round. Show what decides with
+memory hooks status. MEMORY_REVIEW=off, older, switches off only the review of
+each turn and leaves the prompt at the start.
+
+EXAMPLES
+  memory hooks off ~/Materials/private      # not there or below
+  memory hooks off --all                    # nowhere
+  memory hooks on ~/Materials/private/open  # but here again
+  MEMORY_HOOKS=off claude -p "…"            # this run only`,
 	"hook": `memory hook — what an agent's hook configuration calls
 
 USAGE
@@ -546,7 +599,8 @@ tells the agent about its memory. On UserPromptSubmit (Claude Code, Codex) it
 adds a review of the last turn to the message; on Stop (Antigravity) it holds
 the agent back once with a review of the turn: write down what is worth
 keeping, confirm the memories relied on. Both in the agent's own format.
-MEMORY_REVIEW=off turns the review off. It keeps nothing and opens no
+MEMORY_HOOKS=off, or a rule from memory hooks off, silences all of it;
+MEMORY_REVIEW=off turns only the review off. It keeps nothing and opens no
 database; any other event gets no answer.`,
 }
 
@@ -564,7 +618,7 @@ COMMANDS
 	for _, name := range commandOrder {
 		fmt.Fprintf(&b, "  %-8s %s\n           %s\n", name, commands[name].summary, commands[name].usage(name))
 	}
-	b.WriteString(`  install, uninstall, hook   set up or remove the skill and hooks (for a person, not an agent)
+	b.WriteString(`  install, uninstall, hooks, hook   set up or remove the skill and hooks, or switch them on and off (for a person, not an agent)
   update, version            upgrade to the latest release now; print this build's version
   migrate                    bring the database's schema up to this build's (for a person, not an agent)
 
@@ -589,6 +643,7 @@ READING RESULTS
       inferred             the writer concluded it; the person did not say it (see SOURCES in add)
       contradicted 2x      reported wrong twice: check before relying on it
       may be out of date   a fact written 90+ days ago: how things were, maybe not now
+      global               written with --global: it holds wherever the work is done
       /some/directory      written from another working directory: does it apply here?
       superseded by #13    replaced by a newer memory (list and show only)
       archived             not returned by search (list and show only)
@@ -647,7 +702,7 @@ func helpFor(topic []string) (string, error) {
 	if text, ok := otherHelp[topic[0]]; ok {
 		return text + "\n", nil
 	}
-	return "", fmt.Errorf("no help for %q. Commands: %s, install, uninstall, hook, update, migrate", topic[0], strings.Join(commandOrder, ", "))
+	return "", fmt.Errorf("no help for %q. Commands: %s, install, uninstall, hooks, hook, update, migrate", topic[0], strings.Join(commandOrder, ", "))
 }
 
 // wantsHelp is whether the arguments ask for help.

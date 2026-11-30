@@ -17,6 +17,11 @@ type Signals struct {
 	Verified     int
 	Contradicted int
 	DaysSinceUse float64
+	// UsesAway and VerifiedAway are the part of Uses and Verified that was
+	// reported from another project than the one asking. They count for
+	// [awayWeight] of a report made here: that a memory proved right in one
+	// project does not make it right in this one.
+	UsesAway, VerifiedAway int
 }
 
 // ProjectRelation is how a memory's project relates to the one asked from.
@@ -36,6 +41,7 @@ const (
 	projectSameBoost   = 1.5
 	projectOtherFactor = 0.9
 	confirmWeight      = 0.4
+	awayWeight         = 0.3
 	contradictWeight   = 0.6
 	decayHalfLifeDays  = 90.0
 	decayFloor         = 0.3
@@ -86,10 +92,18 @@ func Score(s Signals) float64 {
 	case ProjectOther:
 		score *= projectOtherFactor
 	}
-	score *= 1 + math.Log1p(float64(max(s.Uses, 0)))
-	score *= 1 + confirmWeight*math.Log1p(float64(max(s.Verified, 0)))
+	score *= 1 + math.Log1p(weighted(s.Uses, s.UsesAway))
+	score *= 1 + confirmWeight*math.Log1p(weighted(s.Verified, s.VerifiedAway))
 	score /= 1 + contradictWeight*float64(max(s.Contradicted, 0))
 	return score * Decay(s.DaysSinceUse)
+}
+
+// weighted is how many reports count: those made here in full, those made
+// away from here for [awayWeight] each. away is part of total.
+func weighted(total, away int) float64 {
+	total = max(total, 0)
+	away = min(max(away, 0), total)
+	return float64(total-away) + awayWeight*float64(away)
 }
 
 // relateProjects compares a memory's project with the one asked from: see

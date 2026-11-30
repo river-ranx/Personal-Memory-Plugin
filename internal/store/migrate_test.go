@@ -132,3 +132,45 @@ func TestAnOldDatabaseThatCannotBeWrittenIsUnavailable(t *testing.T) {
 		t.Fatalf("an old database that cannot be upgraded must be unavailable: %v", err)
 	}
 }
+
+// A database from before events said where they came from is upgraded on the
+// first open: the column is added, empty, every event stays, and a second open
+// changes nothing. An event with no project ranks as one from anywhere.
+func TestAVersion4DatabaseGetsTheEventProject(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := write(t, s, Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Kind: KindRule})
+	if _, err := s.Confirm([]int64{r.ID}, OutcomeUsed, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{`ALTER TABLE memory_events DROP COLUMN project`, `PRAGMA user_version = 4`} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	for range 2 {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := countRows(t, s, "PRAGMA user_version"); n != schemaVersion {
+			t.Fatalf("user_version %d", n)
+		}
+		if n := countRows(t, s, "SELECT COUNT(*) FROM pragma_table_info('memory_events') WHERE name = 'project'"); n != 1 {
+			t.Fatalf("%d project columns", n)
+		}
+		if n := countRows(t, s, "SELECT COUNT(*) FROM memory_events WHERE kind = 'used' AND project IS NULL"); n != 1 {
+			t.Fatalf("%d old events kept, with no project", n)
+		}
+		asked := "/work/anywhere"
+		if hits, err := s.Search("签名流水线", &asked, 5); err != nil || len(hits) != 1 || hits[0].Uses != 1 {
+			t.Fatalf("%v %+v", err, hits)
+		}
+		s.Close()
+	}
+}

@@ -131,6 +131,11 @@ func openReadOnly(path string) (*Store, error) {
 			last = err
 			continue
 		}
+		if err := db.QueryRow("SELECT COUNT(project) FROM memory_events").Scan(&n); err != nil {
+			db.Close()
+			last = err
+			continue
+		}
 		return &Store{db: db, now: now}, nil
 	}
 	return nil, last
@@ -150,7 +155,9 @@ func now() uint64 { return uint64(max(time.Now().Unix(), 0)) }
 // the same: an upgrade has one step, and it is cheap.
 // 4: memories.source, who a memory came from (the person, the agent's own
 // inference, an outside source); see [addSource].
-const schemaVersion = 4
+// 5: memory_events.project, where a use or a verification was reported from;
+// see [addEventProject].
+const schemaVersion = 5
 
 // prepare brings a database to the current schema: creating what is missing
 // and upgrading what is old, and only when it is not already.
@@ -168,6 +175,9 @@ func prepare(db *sql.DB) error {
 		return fmt.Errorf("could not upgrade the memory database: %w", err)
 	}
 	if err := addSource(db); err != nil {
+		return fmt.Errorf("could not upgrade the memory database: %w", err)
+	}
+	if err := addEventProject(db); err != nil {
 		return fmt.Errorf("could not upgrade the memory database: %w", err)
 	}
 	if version < schemaVersion {
@@ -262,12 +272,15 @@ CREATE INDEX IF NOT EXISTS memories_by_supersedes ON memories (supersedes);
 
 -- How each memory was used: returned to a search, relied on, verified,
 -- contradicted. Counts, the last use and decay are read from these.
+-- project is the working directory the event was reported from; NULL where it
+-- was not said, as for every event written before the column existed.
 CREATE TABLE IF NOT EXISTS memory_events (
 	id        INTEGER PRIMARY KEY,
 	memory_id INTEGER NOT NULL,
 	at        INTEGER NOT NULL,
 	kind      TEXT NOT NULL,
-	note      TEXT
+	note      TEXT,
+	project   TEXT
 );
 CREATE INDEX IF NOT EXISTS memory_events_by_memory ON memory_events (memory_id, at);
 

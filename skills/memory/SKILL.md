@@ -20,7 +20,7 @@ description: >
 
 ```sh
 memory search 报销 流程 OA              # 查：几个具体的词，中英文都行
-memory add "一句话" --kind rule --keywords 别名,english   # 记；--kind 必填，--keywords 写正文里没有的词
+memory add "一句话" --kind rule --keywords 别名,english   # 记；--kind 必填，--keywords 写正文里没有的词；换到哪个项目都成立的（账号权限、工具脾气）加 --global，见 add --help
 memory add - --kind practice <<'TEXT'   # 正文长、带引号或反引号时，从标准输入读
 多行正文
 TEXT

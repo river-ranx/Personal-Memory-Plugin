@@ -202,3 +202,64 @@ func TestUpdateHoldsOnlyNewTextToTheGate(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// A global memory has no project, even when it replaces one that had a project
+// (which a rewrite otherwise keeps), and an edit can drop a project too.
+func TestAGlobalMemoryHasNoProject(t *testing.T) {
+	s := open(t)
+	home := "/work/stats"
+	old := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号没有推送权限", Kind: KindPractice, Project: &home})
+
+	kept := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号对组织仓库没有推送权限，先切账号", Supersedes: &old.ID})
+	if kept.Project == nil || *kept.Project != home {
+		t.Fatalf("a rewrite should keep the project: %v", kept.Project)
+	}
+	global := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号对组织仓库没有推送权限，要先 gh auth switch", Supersedes: &kept.ID, Global: true})
+	if global.Project != nil {
+		t.Fatalf("--global kept a project: %v", *global.Project)
+	}
+	fresh := write(t, s, Draft{Content: "终端里 rm -f 会被沙箱拒绝，改用别的办法", Kind: KindPractice, Project: &home, Global: true})
+	if fresh.Project != nil {
+		t.Fatalf("Global with a project still stored it: %v", *fresh.Project)
+	}
+
+	scoped := write(t, s, Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Kind: KindRule, Project: &home})
+	edited, err := s.Update(scoped.ID, Edit{Global: true})
+	if err != nil || edited.Project != nil {
+		t.Fatalf("edit --global: %v %v", edited.Project, err)
+	}
+	if again, err := s.Update(edited.ID, Edit{Kind: KindDecision}); err != nil || again.Project != nil {
+		t.Fatalf("a later edit brought the project back: %v %v", again.Project, err)
+	}
+}
+
+// Editing something else leaves the project as it was.
+func TestAnEditWithoutGlobalKeepsTheProject(t *testing.T) {
+	s := open(t)
+	home := "/work/stats"
+	r := write(t, s, Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Kind: KindRule, Project: &home})
+	edited, err := s.Update(r.ID, Edit{Kind: KindDecision})
+	if err != nil || edited.Project == nil || *edited.Project != home {
+		t.Fatalf("%v %v", edited.Project, err)
+	}
+}
+
+// A project-filtered list keeps the global memories: they apply there too.
+func TestAListOfAProjectKeepsTheGlobalMemories(t *testing.T) {
+	s := open(t)
+	alpha, beta := "/work/alpha", "/work/beta"
+	write(t, s, Draft{Content: "报销需附发票原件", Kind: KindRule, Project: &alpha})
+	write(t, s, Draft{Content: "报销需附行程截图", Kind: KindRule, Project: &beta})
+	write(t, s, Draft{Content: "报销一律走 OA 系统提交", Kind: KindRule, Global: true})
+	hits, err := s.List(ListQuery{Project: beta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, h := range hits {
+		got = append(got, h.Content)
+	}
+	if len(got) != 2 || strings.Contains(strings.Join(got, "|"), "发票原件") {
+		t.Fatalf("%q", got)
+	}
+}

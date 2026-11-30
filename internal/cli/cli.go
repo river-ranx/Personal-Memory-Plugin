@@ -139,6 +139,8 @@ func dispatch(args []string, env Env) error {
 		}
 		hooks.Run(args[1], args[2], env.Stdin, env.Stdout, env.Stderr, env.Getenv)
 		return nil
+	case "hooks":
+		return switchHooks(args[1:], env)
 	case "install", "uninstall":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: memory %s <agent...> (agents: %s)", args[0], strings.Join(hooks.Agents, ", "))
@@ -378,6 +380,12 @@ func (c command) add() error {
 	if d.Source, err = c.source(); err != nil {
 		return err
 	}
+	if c.flags.has("global") {
+		if c.flags.has("project") {
+			return usageErr("--global and --project cannot be used together: a global memory has no project")
+		}
+		d.Global, d.Project = true, nil
+	}
 	if v := c.flags.one("supersedes"); v != "" {
 		id, err := parseID(v)
 		if err != nil {
@@ -526,7 +534,7 @@ func (c command) confirm() error {
 	if outcome == "" {
 		outcome = string(store.OutcomeUsed)
 	}
-	done, err := c.s.Confirm(ids, store.Outcome(outcome), c.flags.one("note"))
+	done, err := c.s.ConfirmIn(c.project(), ids, store.Outcome(outcome), c.flags.one("note"))
 	if err != nil {
 		return err
 	}
@@ -628,7 +636,7 @@ func (c command) edit() error {
 	if err != nil {
 		return err
 	}
-	e := store.Edit{Kind: c.flags.one("kind")}
+	e := store.Edit{Kind: c.flags.one("kind"), Global: c.flags.has("global")}
 	if e.Kind != "" {
 		if e.Kind, err = c.kind(); err != nil {
 			return err
@@ -664,8 +672,8 @@ func (c command) edit() error {
 			return usageErr("--add-keywords needs the words to add")
 		}
 	}
-	if e.Content == nil && e.Kind == "" && e.Source == "" && e.Keywords == nil && e.AddKeywords == nil {
-		return usageErr("edit needs something to change: --kind, --source, --keywords, --add-keywords or --content")
+	if e.Content == nil && e.Kind == "" && e.Source == "" && e.Keywords == nil && e.AddKeywords == nil && !e.Global {
+		return usageErr("edit needs something to change: --kind, --source, --keywords, --add-keywords, --content or --global")
 	}
 	m, err := c.s.Update(id, e)
 	var duplicate *store.Duplicate
@@ -981,8 +989,9 @@ func views(hits []store.Hit) []memoryView {
 //	论文引用一律用 GB/T 7714 著者-出版年制；导师说过不要脚注。
 //
 // Besides the id, kind and age, the header names only what is out of the
-// ordinary: a confidence above observed; an inference; a contradiction; another
-// project's directory; a replacement; an archive; no use for a quarter.
+// ordinary: a confidence above observed; an inference; a contradiction; global
+// (no project: it holds wherever the work is done) or another project's
+// directory; a replacement; an archive; no use for a quarter.
 func (c command) printAll(hits []store.Hit, asked *string) {
 	now := time.Now()
 	for i, h := range hits {
@@ -1002,7 +1011,9 @@ func (c command) printAll(hits []store.Hit, asked *string) {
 		if h.Contradicted > 0 {
 			parts = append(parts, fmt.Sprintf("contradicted %dx", h.Contradicted))
 		}
-		if h.Project != nil && (asked == nil || !store.SameProject(*h.Project, *asked)) {
+		if h.Project == nil {
+			parts = append(parts, "global")
+		} else if asked == nil || !store.SameProject(*h.Project, *asked) {
 			parts = append(parts, *h.Project)
 		}
 		if h.SupersededBy != nil {

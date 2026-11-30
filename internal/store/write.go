@@ -181,9 +181,12 @@ func (s *Store) Delete(id int64) error {
 // and what does not fit the limit is left out (see [CleanKeywords]). Giving
 // both is for the caller to refuse: Keywords would win.
 type Edit struct {
-	Content     *string
-	Kind        string
-	Source      string
+	Content *string
+	Kind    string
+	Source  string
+	// Global drops the memory's project: it then applies wherever the work is
+	// done. Left false, the project stays as it is.
+	Global      bool
 	Keywords    []string
 	AddKeywords []string
 }
@@ -213,6 +216,7 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 		if e.Source != "" {
 			d.Source = e.Source
 		}
+		d.Global = e.Global
 		if e.Keywords != nil {
 			d.Keywords = e.Keywords
 		} else if len(e.AddKeywords) > 0 {
@@ -240,8 +244,8 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 				return &Duplicate{Existing: same}
 			}
 		}
-		_, err = tx.Exec(`UPDATE memories SET content = ?2, kind = ?3, keywords = ?4, source = ?5 WHERE id = ?1`,
-			id, d.Content, d.Kind, strings.Join(d.Keywords, " "), nullIfEmpty(d.Source))
+		_, err = tx.Exec(`UPDATE memories SET content = ?2, kind = ?3, keywords = ?4, source = ?5, project = ?6 WHERE id = ?1`,
+			id, d.Content, d.Kind, strings.Join(d.Keywords, " "), nullIfEmpty(d.Source), d.Project)
 		if err != nil {
 			return err
 		}
@@ -280,6 +284,12 @@ type Confirmation struct {
 // A memory is reported once a day per outcome (see [reportInterval]); a repeat
 // is noted in the result, not counted.
 func (s *Store) Confirm(ids []int64, outcome Outcome, note string) (Confirmation, error) {
+	return s.ConfirmIn(nil, ids, outcome, note)
+}
+
+// ConfirmIn is [Store.Confirm] from a project: the working directory the report
+// comes from, which ranking uses to tell a use here from a use somewhere else.
+func (s *Store) ConfirmIn(project *string, ids []int64, outcome Outcome, note string) (Confirmation, error) {
 	var done Confirmation
 	switch outcome {
 	case OutcomeVerified, OutcomeUsed, OutcomeContradicted:
@@ -303,7 +313,7 @@ func (s *Store) Confirm(ids []int64, outcome Outcome, note string) (Confirmation
 				done.Repeated = append(done.Repeated, id)
 				continue
 			}
-			if err := event(tx, id, string(outcome), now, note); err != nil {
+			if err := event(tx, id, string(outcome), now, note, project); err != nil {
 				return err
 			}
 			confidence := current.Confidence
@@ -357,7 +367,7 @@ func reported(tx *sql.Tx, id int64, kind string, now uint64) (bool, error) {
 
 // recordHits notes that ids were returned to a search, which is what keeps
 // them from decaying.
-func (s *Store) recordHits(ids []int64, now uint64) error {
+func (s *Store) recordHits(ids []int64, now uint64, project *string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -368,7 +378,7 @@ func (s *Store) recordHits(ids []int64, now uint64) error {
 				return err
 			}
 			if !again {
-				if err := event(tx, id, HistoryHit, now, ""); err != nil {
+				if err := event(tx, id, HistoryHit, now, "", project); err != nil {
 					return err
 				}
 			}
@@ -389,8 +399,18 @@ func unindex(tx *sql.Tx, id int64) error {
 	return err
 }
 
-func event(tx *sql.Tx, id int64, kind string, now uint64, note string) error {
-	_, err := tx.Exec(`INSERT INTO memory_events (memory_id, at, kind, note) VALUES (?1, ?2, ?3, ?4)`,
-		id, clampI64(now), kind, nullIfEmpty(note))
+// event notes what happened to a memory and, where the caller knows it, the
+// project it was reported from.
+func event(tx *sql.Tx, id int64, kind string, now uint64, note string, project *string) error {
+	_, err := tx.Exec(`INSERT INTO memory_events (memory_id, at, kind, note, project) VALUES (?1, ?2, ?3, ?4, ?5)`,
+		id, clampI64(now), kind, nullIfEmpty(note), eventProject(project))
 	return err
+}
+
+// eventProject is the spelling an event stores: normalized, or NULL for none.
+func eventProject(project *string) any {
+	if project == nil || NormalizeProject(*project) == "" {
+		return nil
+	}
+	return NormalizeProject(*project)
 }

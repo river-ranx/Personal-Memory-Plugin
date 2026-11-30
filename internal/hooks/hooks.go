@@ -74,7 +74,7 @@ const Note = `[Memory] 你有一份本机长期记忆，用 ` + "`memory`" + ` �
 // workingDirectoryNote is the line a session start adds after [Note] when the
 // payload names an absolute working directory. It is not part of [Note]: a
 // session with no absolute directory is answered as it was before.
-const workingDirectoryNote = "本会话的工作目录是 %s；写记忆时加 --project %s，不要依赖 shell 当前目录（cd 到别处后会记错归属）。"
+const workingDirectoryNote = "本会话的工作目录是 %s；写记忆时加 --project %s，不要依赖 shell 当前目录（cd 到别处后会记错归属）；在哪个目录下都成立的（机器、账号、工具的通用结论）改用 --global，不加 --project。"
 
 // questions are what a turn is looked back over with, turn naming it ("上一轮"
 // or "这一轮"). What is worth keeping, and how to fill a write, are not

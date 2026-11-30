@@ -103,7 +103,7 @@ func (s *Store) Find(query string, project *string, kind string, limit int) (Fou
 	// answers with them: failing here would hand an agent an error in place of
 	// what it asked for, and it would read that as there being nothing.
 	if s.readOnly == nil {
-		_ = s.recordHits(ids, now)
+		_ = s.recordHits(ids, now, project)
 	}
 	return Found{Hits: hits, Matched: matched}, nil
 }
@@ -178,6 +178,14 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	if err != nil {
 		return nil, 0, err
 	}
+	owners := make(map[int64]*string, len(candidates))
+	for _, c := range candidates {
+		owners[c.ID] = c.Project
+	}
+	allAway, err := awayOf(s.db, ids, now, project, owners)
+	if err != nil {
+		return nil, 0, err
+	}
 	hits := make([]Hit, 0, len(candidates))
 	for _, c := range candidates {
 		counts := allCounts[c.ID]
@@ -189,6 +197,8 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 			Verified:     counts.Verified,
 			Contradicted: counts.Contradicted,
 			DaysSinceUse: days,
+			UsesAway:     allAway[c.ID].Uses,
+			VerifiedAway: allAway[c.ID].Verified,
 		})
 		hits = append(hits, Hit{Record: c.Record, Score: score, Decay: Decay(days), Counts: counts})
 	}
@@ -261,8 +271,9 @@ func (s *Store) List(q ListQuery) ([]Hit, error) {
 			rows.Close()
 			return nil, err
 		}
-		// Projects are compared as paths, which SQL cannot do.
-		if q.Project != "" && (r.Project == nil || !SameProject(*r.Project, q.Project)) {
+		// Projects are compared as paths, which SQL cannot do. A global memory
+		// (no project) applies in every project, so it is never filtered out.
+		if q.Project != "" && r.Project != nil && !SameProject(*r.Project, q.Project) {
 			continue
 		}
 		records = append(records, r)
@@ -339,6 +350,59 @@ func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
 			return nil, err
 		}
 		out[int64(id)] = Counts{Uses: uses, Verified: verified, Contradicted: contradicted, LastUsed: optionalU64(last)}
+	}
+	return out, rows.Err()
+}
+
+// away is how many of a memory's uses and verifications in the stats window
+// were reported from another project than the one asking.
+type away struct{ Uses, Verified int }
+
+// awayOf reads, for each of ids, the uses and verifications reported from a
+// project other than asked. A report with no project counts as one from here
+// (every report before the column existed is that), and a global memory — one
+// with no project of its own — has no "away": it holds wherever it is used.
+// Projects are compared as paths, which SQL cannot do, so the reports come
+// back grouped by project and are compared here.
+func awayOf(q queryer, ids []int64, now uint64, asked *string, owners map[int64]*string) (map[int64]away, error) {
+	out := make(map[int64]away)
+	if len(ids) == 0 || asked == nil || NormalizeProject(*asked) == "" {
+		return out, nil
+	}
+	args := []any{int64(now) - statsWindowDays*86400, HistoryUsed, HistoryVerified}
+	marks := make([]string, len(ids))
+	for i, id := range ids {
+		args = append(args, id)
+		marks[i] = "?" + strconv.Itoa(len(args))
+	}
+	rows, err := q.Query(`SELECT memory_id, project, kind, COUNT(*) FROM memory_events
+                           WHERE at >= ?1 AND kind IN (?2, ?3) AND project IS NOT NULL
+                             AND memory_id IN (`+strings.Join(marks, ", ")+`)
+                           GROUP BY memory_id, project, kind`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id      int64
+			project string
+			kind    string
+			n       int
+		)
+		if err := rows.Scan(&id, &project, &kind, &n); err != nil {
+			return nil, err
+		}
+		if owners[id] == nil || SameProject(project, *asked) {
+			continue
+		}
+		a := out[id]
+		// A verification is a use as well (see [useKinds]).
+		a.Uses += n
+		if kind == HistoryVerified {
+			a.Verified += n
+		}
+		out[id] = a
 	}
 	return out, rows.Err()
 }

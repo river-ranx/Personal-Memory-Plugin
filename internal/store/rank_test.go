@@ -110,3 +110,29 @@ func TestAProjectIsTheWorkingDirectoryAsAnAbsolutePath(t *testing.T) {
 		t.Fatal("no project asked is unknown, not other")
 	}
 }
+
+// A use reported from another project counts for less than one made here: the
+// same uses rank a memory lower when they were made away. None away is as it
+// was, and the part away never exceeds the whole.
+func TestUsesFromAnotherProjectCountForLess(t *testing.T) {
+	here := Signals{Relevance: 0.75, Uses: 4, Verified: 4}
+	away := here
+	away.UsesAway, away.VerifiedAway = 4, 4
+	if !(Score(away) < Score(here)) {
+		t.Fatalf("away %v, here %v", Score(away), Score(here))
+	}
+	// All away still counts for something, and for more than none at all.
+	none := Signals{Relevance: 0.75}
+	if !(Score(away) > Score(none)) {
+		t.Fatalf("away %v, none %v", Score(away), Score(none))
+	}
+	// More away than there are uses is clamped, not a negative count.
+	over := here
+	over.UsesAway, over.VerifiedAway = 9, 9
+	if !near(Score(over), Score(away)) {
+		t.Fatalf("over %v, away %v", Score(over), Score(away))
+	}
+	if got := weighted(4, 0); got != 4 {
+		t.Fatalf("weighted(4, 0) = %v", got)
+	}
+}

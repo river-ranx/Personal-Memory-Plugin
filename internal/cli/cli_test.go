@@ -687,3 +687,55 @@ func TestFlagsBeforeTheText(t *testing.T) {
 		t.Fatalf("text or keywords: %q", out)
 	}
 }
+
+// A global memory has no project: its header says "global" from any directory,
+// and --global cannot be combined with --project, which names a project.
+func TestAGlobalMemoryIsMarkedAndHasNoProject(t *testing.T) {
+	r := newRun(t)
+	r.add("本机 git 凭证走 gh，默认账号对组织仓库没有推送权限", "--kind", "practice", "--global")
+	for _, cwd := range []string{r.cwd, t.TempDir()} {
+		from := run{t: t, home: r.home, cwd: cwd}
+		_, out := from.memory("", "search", "凭证")
+		if !strings.Contains(out, " · global\n") || strings.Contains(out, r.cwd) {
+			t.Fatalf("from %s: %q", cwd, out)
+		}
+	}
+	_, out := r.memory("", "show", "1", "--json")
+	if strings.Contains(out, r.cwd) {
+		t.Fatalf("a global memory carries a project: %q", out)
+	}
+	code, out := r.memory("", "add", "凭证走 gh，账号要先切换才有权限", "--kind", "practice", "--global", "--project", "/work/a")
+	if code == 0 || !strings.Contains(out, "--global and --project") {
+		t.Fatalf("--global with --project: %d %q", code, out)
+	}
+}
+
+// A rewrite keeps the project, unless it says --global; an edit can drop it too.
+func TestGlobalDropsAProjectOnARewriteAndAnEdit(t *testing.T) {
+	r := newRun(t)
+	r.add("本机 git 凭证走 gh，默认账号没有推送权限", "--kind", "practice", "--project", "/work/stats")
+	_, out := r.memory("", "add", "本机 git 凭证走 gh，默认账号对组织仓库没有推送权限，要先切账号", "--supersedes", "1", "--global")
+	if strings.Contains(out, "keeps its project") {
+		t.Fatalf("a global rewrite said it kept a project: %q", out)
+	}
+	if _, out := r.memory("", "show", "2"); !strings.Contains(out, "global") || strings.Contains(out, "/work/stats") {
+		t.Fatalf("the rewrite kept the project: %q", out)
+	}
+
+	r.add("发版只走 release 分支，因为 main 不触发签名流水线", "--kind", "rule", "--project", "/work/stats")
+	if code, out := r.memory("", "edit", "3", "--global"); code != 0 || !strings.Contains(out, "global") || strings.Contains(out, "/work/stats") {
+		t.Fatalf("edit --global: %d %q", code, out)
+	}
+}
+
+// list --project shows what applies there: the project's own and the global ones.
+func TestAListOfAProjectIncludesGlobalMemories(t *testing.T) {
+	r := newRun(t)
+	r.add("报销需附发票原件", "--project", "/work/alpha")
+	r.add("报销需附行程截图", "--project", "/work/beta")
+	r.add("报销一律走 OA 系统提交", "--global")
+	_, out := r.memory("", "list", "--project", "/work/beta")
+	if !strings.Contains(out, "行程截图") || !strings.Contains(out, "OA 系统") || strings.Contains(out, "发票原件") {
+		t.Fatalf("%q", out)
+	}
+}
