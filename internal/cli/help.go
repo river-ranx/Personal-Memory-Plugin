@@ -534,7 +534,8 @@ Memory does this by itself: when any memory command runs, at most once a day, it
 starts the same check in the background and does not wait for it. What came of
 the last check is in update-check beside the database. MEMORY_AUTO_UPDATE=off
 turns the background check off. A build from source (memory version says dev)
-never updates itself. A person runs this; an agent has no need to.`,
+counts as older than every release, so it is replaced by the latest one too —
+set MEMORY_AUTO_UPDATE=off while working on the source. A person runs this; an agent has no need to.`,
 	"migrate": `memory migrate — bring the database's schema up to this build's
 
 USAGE

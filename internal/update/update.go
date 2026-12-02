@@ -6,14 +6,14 @@
 // skill and the hooks change with it. The command that started the check does
 // not wait for it.
 //
-// A build from source (Version "dev") never updates itself, nor does one run
-// with MEMORY_AUTO_UPDATE=off.
+// A build from source (Version "dev") updates itself too: it counts as older
+// than every release, so the first check replaces it with the latest one. A
+// build run with MEMORY_AUTO_UPDATE=off does not update itself.
 package update
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,7 +28,8 @@ import (
 )
 
 // Version is this build's release tag, set when a release is built:
-// -ldflags "-X memory/internal/update.Version=v0.3.0".
+// -ldflags "-X memory/internal/update.Version=v0.3.0". A build without one is
+// "dev", which is older than any release.
 var Version = "dev"
 
 // Releases is where releases are published; a variable so tests can serve one.
@@ -41,11 +42,11 @@ const interval = 24 * time.Hour
 // whose text is what came of it.
 const stampName = "update-check"
 
-// Due starts the background check if one is due: not a dev build, not
-// switched off, none in the last day. It costs the command one stat when
+// Due starts the background check if one is due: not switched off, none in
+// the last day. It costs the command one stat when
 // nothing is due, and never fails it.
 func Due(home string, getenv func(string) string) {
-	if Version == "dev" || off(getenv("MEMORY_AUTO_UPDATE")) {
+	if off(getenv("MEMORY_AUTO_UPDATE")) {
 		return
 	}
 	stamp := filepath.Join(home, stampName)
@@ -57,13 +58,15 @@ func Due(home string, getenv func(string) string) {
 	if os.MkdirAll(home, 0o700) != nil || os.WriteFile(stamp, []byte("checking\n"), 0o600) != nil {
 		return
 	}
-	start()
+	Start()
 }
 
 // start runs `memory update --background` from this binary, detached: its own
 // session and no inherited output, so the agent that ran the hook is neither
-// kept waiting on it nor ends it. A variable so tests see it without running it.
-var start = func() {
+// kept waiting on it nor ends it. A variable so tests see it without running it:
+// any test that runs a command with the real [Version] ("dev") would otherwise
+// start the check for real.
+var Start = func() {
 	exe, err := os.Executable()
 	if err != nil {
 		return
@@ -95,9 +98,6 @@ func Run(home, exe string, out io.Writer, reinstall func(newExe string) error) e
 }
 
 func run(exe string, reinstall func(string) error) (string, error) {
-	if Version == "dev" {
-		return "", errors.New("this is a build from source (version dev); it does not update itself — reinstall with the curl command, or build again")
-	}
 	latest, err := latestTag()
 	if err != nil {
 		return "", err
@@ -198,6 +198,10 @@ func replace(exe string, binary []byte) error {
 // newer is whether release tag a is after b; both are vMAJOR.MINOR.PATCH.
 func newer(a, b string) bool {
 	pa, pb := parts(a), parts(b)
+	if b == "dev" {
+		// A build from source is older than every release.
+		return pa != nil
+	}
 	if pa == nil || pb == nil {
 		return false
 	}

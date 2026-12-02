@@ -24,7 +24,8 @@ func TestNewerComparesReleaseTags(t *testing.T) {
 		{"v1.0.0", "v0.99.99", true},
 		{"v0.2.0", "v0.2.0", false},
 		{"v0.1.9", "v0.2.0", false},
-		{"v0.3.0", "dev", false},
+		{"v0.3.0", "dev", true},
+		{"latest", "dev", false},
 		{"latest", "v0.2.0", false},
 		{"v0.3", "v0.2.0", false},
 	} {
@@ -130,26 +131,34 @@ func TestTheLatestReleaseDownloadsNothing(t *testing.T) {
 	}
 }
 
-// A build from source never updates itself.
-func TestADevBuildDoesNotUpdate(t *testing.T) {
-	release(t, "v0.3.0", []byte("new build"), sum([]byte("new build")))
+// A build from source is older than every release: it is replaced by the
+// latest one like any other. Which release it was built after does not matter
+// (a dev build does not know), so the latest is always put over it.
+func TestADevBuildIsReplacedByTheLatestRelease(t *testing.T) {
+	binary := []byte("new build")
+	release(t, "v0.3.0", binary, sum(binary))
 	Version = "dev"
 	home, exe := exeAt(t)
-	if err := Run(home, exe, &bytes.Buffer{}, func(string) error { return nil }); err == nil || !strings.Contains(err.Error(), "dev") {
-		t.Fatalf("err %v", err)
+	var reinstalled string
+	var out bytes.Buffer
+	if err := Run(home, exe, &out, func(newExe string) error { reinstalled = newExe; return nil }); err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(exe); string(got) != "old build" {
-		t.Fatal("a dev build was replaced")
+	if got, _ := os.ReadFile(exe); string(got) != "new build" {
+		t.Fatalf("a dev build was not replaced: %q", got)
+	}
+	if reinstalled != exe || !strings.Contains(out.String(), "dev → v0.3.0") {
+		t.Fatalf("reinstalled %q, said %q", reinstalled, out.String())
 	}
 }
 
-// The background check starts at most once a day, never for a dev build, and
+// The background check starts at most once a day, for a dev build too, and
 // not when switched off.
 func TestTheBackgroundCheckIsDueOnceADay(t *testing.T) {
 	started := 0
-	oldStart, oldVersion := start, Version
-	start, Version = func() { started++ }, "v0.2.0"
-	t.Cleanup(func() { start, Version = oldStart, oldVersion })
+	oldStart, oldVersion := Start, Version
+	Start, Version = func() { started++ }, "v0.2.0"
+	t.Cleanup(func() { Start, Version = oldStart, oldVersion })
 	home := filepath.Join(t.TempDir(), ".memory")
 	none := func(string) string { return "" }
 
@@ -172,12 +181,13 @@ func TestTheBackgroundCheckIsDueOnceADay(t *testing.T) {
 	}
 	Version = "dev"
 	Due(home, none)
-	if started != 1 {
-		t.Fatal("started for a dev build")
+	if started != 2 {
+		t.Fatal("not started for a dev build")
 	}
+	os.Chtimes(stamp, day, day)
 	Version = "v0.2.0"
 	Due(home, none)
-	if started != 2 {
+	if started != 3 {
 		t.Fatal("not started a day later")
 	}
 }

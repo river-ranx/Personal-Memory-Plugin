@@ -11,8 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"memory/internal/update"
+
 	_ "modernc.org/sqlite"
 )
+
+// A command run with the real version ("dev", in a test) starts the daily
+// background update check; no test may start one for real.
+func TestMain(m *testing.M) {
+	update.Start = func() {}
+	os.Exit(m.Run())
+}
 
 type run struct {
 	t    *testing.T

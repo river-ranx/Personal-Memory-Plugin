@@ -3,12 +3,15 @@ package cli
 import (
 	"database/sql"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"memory/internal/store"
+	"memory/internal/update"
 )
 
 // A memory can say where it came from. An inference is marked in the header,
@@ -164,15 +167,21 @@ func TestMigrateSaysWhatItDid(t *testing.T) {
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // memory update upgrades the database even when it has no release to install:
-// here a build from source, whose update is refused, still leaves the database
-// at the schema it reads.
+// here the releases cannot be reached (a server that is gone), and the database
+// is still left at the schema this build reads. The tests never reach GitHub.
 func TestUpdateUpgradesTheDatabaseEvenWithoutANewRelease(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	old := update.Releases
+	update.Releases = gone.URL + "/releases"
+	t.Cleanup(func() { update.Releases = old })
+
 	r := newRun(t)
 	r.add("发版只走 release 分支，因为 main 不触发签名流水线", "--kind", "rule")
 	r.oldDatabase()
 	code, out := r.memory("", "update")
-	if code != 1 || !strings.Contains(out, "Upgraded the memory database from schema v3") || !strings.Contains(out, "build from source") {
-		t.Fatalf("update of a build from source: %d %q", code, out)
+	if code != 1 || !strings.Contains(out, "Upgraded the memory database from schema v3") {
+		t.Fatalf("update with no release to reach: %d %q", code, out)
 	}
 	if n := r.schemaVersion(); n != store.SchemaVersion() {
 		t.Fatalf("the database is at version %d", n)

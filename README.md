@@ -29,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 **自动升级**：任何 `memory` 命令运行时（包括 Hook），每天最多一次，在后台另起一个进程检查最新发布；有新版就下载、
 校验 SHA256、替换程序，再用新程序给已装的 Agent 重装 skill 和 Hook。命令本身不等它。上次检查的结果在
 `~/.memory/update-check`。`MEMORY_AUTO_UPDATE=off` 关掉自动检查；`memory update` 立即手动升级（并迁移数据库）；`memory migrate` 只迁移数据库；`memory version`
-看当前版本。从源码编译的版本（`dev`）不会自动升级。
+看当前版本。从源码编译的版本（`dev`）视为比任何发布版都旧，同样会被最新发布版替换；在源码上改东西时设 `MEMORY_AUTO_UPDATE=off`，否则一天内就被覆盖。
 
 卸载：`memory uninstall claude codex antigravity && rm ~/.local/bin/memory`（记忆库不删，要删就删 `~/.memory`）。
 
@@ -128,7 +128,7 @@ memory --help | memory <命令> --help
 - **任何能写的命令打开库时**，也就是升级后的第一条命令（包括只读的 `search`/`show`/`list`，它们先按可写打开）自动迁移，
   不用另跑脚本。库所在目录不可写时旧库迁移不了，也不会按新结构去读：命令答 `memory unavailable`（退出码 2），写明原因。
 - **`memory update`**：装好新版本后，用新程序跑 `memory migrate`（旧程序不认识新结构），再给已装的 Agent 重装 skill 和 Hook；
-  没有新版本、或更新失败（比如源码编译的 `dev`）时，也用当前这份程序迁移一次。
+  没有新版本、或更新失败（比如没网）时，也用当前这份程序迁移一次。
 - **`memory migrate`**：手动迁移并说明做了什么——新建（`Created …`）、`Upgraded … from schema v3 to v4`、`up to date`。
   幂等，随时可跑；库不存在就新建。
 
@@ -219,7 +219,7 @@ MEMORY_HOOKS=off claude -p "…"   # 只管这一次启动
 ```sh
 make build                      # 编到 bin/memory
 make test                       # go vet + go test
-make install                    # 从源码装：编到 ~/.local/bin/memory，给三家装好 skill 和 Hook
+make install                    # 从源码装：编到 ~/.local/bin/memory，给三家装好 skill 和 Hook（版本是 dev，之后会被最新发布版自动替换）
 make dist VERSION=v0.3.0        # 交叉编译 dist/memory-<系统>-<架构> 和 SHA256SUMS，版本号编进程序
 ```
 
