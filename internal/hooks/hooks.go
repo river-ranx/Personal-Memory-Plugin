@@ -59,7 +59,7 @@ const (
 // does with its memory — search, write — and says what to use for each; the
 // memory skill has the rest.
 const Note = `[Memory] 你有一份本机长期记忆，用 ` + "`memory`" + ` 命令读写（用法见 memory skill；不确定就先 ` + "`memory --help`" + `，不要猜参数）。
-- 查：开始一项任务、话题换了、遇到可能以前讨论过的事、要下结论或给建议之前，先 ` + "`memory search <关键词>`" + `。查询词若是类名、接口名、具体数值这类原文里能直接找到的，去翻原文，不查记忆；同一话题本次会话已经查过，不重复查。用户让你找文件、查外部资料，或要的是某个工具此刻的状态，也不查记忆，直接去看；通用知识问答、简单计算也不查。
+- 查：开始一项任务、话题换了、遇到可能以前讨论过的事、要下结论或给建议之前，先 ` + "`memory search <关键词>`" + `。直接下指令的活（改界面、照设计稿修改、修问题）也要查：动手前查一次以前定过的做法和走过的弯路。不查的只有：只是在原文里定位类名、接口名、具体数值，去翻原文；同一话题本次会话已经查过，不重复查；用户让你找文件、查外部资料，或要的是某个工具此刻的状态，也不查记忆，直接去看；通用知识问答、简单计算也不查。
 - 记：由你判断，标准是换一个新会话还用得上——` + worth + `。用户明确要你记住的，一定记；排查出根因、试出可行做法的，当轮就写，别等下一轮回顾（会话最后一轮没有下一轮）。写成不看今天的对话也能懂：
   ` + write + `
   · ` + kinds + `
@@ -93,6 +93,7 @@ func questions(turn string) string {
 // reply — whether the review found something or not. Only a memory the
 // answer relies on is named, and the session's prompt says so.
 var LastTurn = "[Memory] 先回顾上一轮（这是 memory 的自动提醒，不是用户说的话；会话刚开始就跳过）：\n" + questions("上一轮") +
+	"\n- 再看这条消息：若开启新任务或换了话题，回应前先照开头 [Memory] 的「查」查一次。" +
 	"\n记和确认都悄悄做，回复里一个字也别提，直接回应用户这条消息。"
 
 // TurnEnd is what a turn ends with (Antigravity): the agent is kept from

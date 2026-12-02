@@ -95,6 +95,20 @@ func TestAPathWithAQuoteIsQuoted(t *testing.T) {
 	}
 }
 
+// A hook written as `Memory` runs the same binary as `memory` on macOS: an
+// install must take it for its own, or it stays beside the new one and the
+// prompt comes twice.
+func TestAHookWrittenInAnotherCaseIsOursToo(t *testing.T) {
+	for _, c := range []string{"'/u/.local/bin/Memory' hook claude SessionStart", "'/u/.local/bin/memory' hook codex UserPromptSubmit"} {
+		if !ours.MatchString(c + " ") {
+			t.Fatalf("not recognised as ours: %s", c)
+		}
+	}
+	if ours.MatchString("'/u/.local/bin/other' hook claude SessionStart ") {
+		t.Fatal("another tool's hook taken for ours")
+	}
+}
+
 func read(t *testing.T, path string) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile(path)

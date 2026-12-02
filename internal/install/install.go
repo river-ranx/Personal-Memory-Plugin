@@ -148,8 +148,10 @@ func binary() (string, error) {
 // install replaces every entry of memory's, whatever its event.
 const timeout = 10
 
-// ours is a hook command memory installed.
-var ours = regexp.MustCompile(`memory'?\s+hook\s+(?:claude|codex|antigravity)\s`)
+// ours is a hook command memory installed. Case-insensitive: the file system
+// is on macOS, so a hook written as `Memory` runs the same binary as `memory`,
+// and an install that did not know it as its own would leave it beside the new one.
+var ours = regexp.MustCompile(`(?i)memory'?\s+hook\s+(?:claude|codex|antigravity)\s`)
 
 func command(bin, agent, event string) string {
 	return "'" + strings.ReplaceAll(bin, "'", `'\''`) + "' hook " + agent + " " + event

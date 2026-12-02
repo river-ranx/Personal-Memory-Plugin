@@ -126,7 +126,7 @@ func TestASessionStartWithoutAnAbsoluteWorkingDirectoryIsThePrompt(t *testing.T)
 // worth writing, what is not; it does not say a message called for either.
 func TestThePromptLeavesTheJudgmentToTheAgent(t *testing.T) {
 	for _, want := range []string{"memory search", "memory add", "由你判断", "用户明确要你记住的，一定记", "流水账", "没说学到了什么", "只记教训", "memory skill", "memory --help",
-		"也不查记忆，直接去看", "通用知识问答、简单计算也不查", "服从用户当下的话", "有依据才写", "没验证的猜测不记", "--source user", "--source inferred", "拿不准按 inferred", "别把推断写成用户的话", "一次性的选择别写成长期偏好", "排查出根因、试出可行做法的，当轮就写，别等下一轮回顾"} {
+		"也不查记忆，直接去看", "通用知识问答、简单计算也不查", "直接下指令的活（改界面、照设计稿修改、修问题）也要查", "不查的只有", "服从用户当下的话", "有依据才写", "没验证的猜测不记", "--source user", "--source inferred", "拿不准按 inferred", "别把推断写成用户的话", "一次性的选择别写成长期偏好", "排查出根因、试出可行做法的，当轮就写，别等下一轮回顾"} {
 		if !strings.Contains(Note, want) {
 			t.Fatalf("the prompt lacks %q:\n%s", want, Note)
 		}
@@ -151,14 +151,16 @@ func TestThePromptLeavesTheJudgmentToTheAgent(t *testing.T) {
 	// Once a session, so it may take the room to set the write out on lines of
 	// its own, with an example, and the two ways to fix one, and to say what a
 	// memory looks like (one thing, two sentences) and what is not worth one;
-	// it may not grow past that. The limit is 1230 rather than 1010 because the
+	// it may not grow past that. The limit is 1280 rather than 1010 because the
 	// prompt also says what is not worth a search (a file, an outside source, a
 	// tool's state right now) and to write what a diagnosis found in the turn
 	// it was found: the last turn of a session has no turn after it to be
 	// looked back over from; and holds writes to what is evidenced (no guess as
 	// a fact, no one-off choice as a habit) and to say where a memory came from
-	// (--source), which an agent writes only if the prompt shows it.
-	if n := len([]rune(Note)); n > 1230 {
+	// (--source), which an agent writes only if the prompt shows it; and that a
+	// directly instructed task (a UI change, a fix from a design) is no exemption
+	// from the search, which only a plain lookup in the source is.
+	if n := len([]rune(Note)); n > 1280 {
 		t.Fatalf("the prompt is %d characters: it goes in front of every session", n)
 	}
 }
@@ -286,17 +288,22 @@ func TestTheReviewsAskAndLetGo(t *testing.T) {
 			}
 		}
 		// A review comes with every turn, so it stays one sentence per question;
-		// 710 (LastTurn) or 720 (TurnEnd) characters is that with the three ways a
+		// 780 (LastTurn, which also sends a new task to a search) or 720 (TurnEnd) characters is that with the three ways a
 		// memory can be wrong, the turns that need no write (and that a diagnosis
 		// or a way that worked out is not one), and the search before a write
 		// that keeps one topic from piling up, and the line that using a memory is
 		// not checking it.
-		if n := len([]rune(text)); (name == "LastTurn" && n > 710) || (name == "TurnEnd" && n > 720) {
+		if n := len([]rune(text)); (name == "LastTurn" && n > 780) || (name == "TurnEnd" && n > 720) {
 			t.Fatalf("%s is %d characters: it comes with every turn", name, n)
 		}
 	}
 	if !strings.Contains(LastTurn, "上一轮") || !strings.Contains(LastTurn, "悄悄做，回复里一个字也别提，直接回应用户这条消息") || !strings.Contains(LastTurn, "会话刚开始就跳过") {
 		t.Fatalf("LastTurn does not say to answer the message and keep quiet about an empty review:\n%s", LastTurn)
+	}
+	// Only the review that comes with the person's message can send a new task
+	// to a search: at a turn's end (TurnEnd) the next task has not come yet.
+	if !strings.Contains(LastTurn, "若开启新任务或换了话题，回应前先照开头 [Memory] 的「查」查一次") || strings.Contains(TurnEnd, "回应前先") {
+		t.Fatalf("only LastTurn sends a new task to a search:\n%s\n%s", LastTurn, TurnEnd)
 	}
 	if !strings.Contains(TurnEnd, "这一轮") || !strings.Contains(TurnEnd, "悄悄做，做完（或两件都没有）就直接结束，不要输出任何文字") {
 		t.Fatalf("TurnEnd does not say to stop quietly:\n%s", TurnEnd)
