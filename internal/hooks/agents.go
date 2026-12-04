@@ -65,7 +65,7 @@ func Run(agent, event string, in io.Reader, out, errw io.Writer, getenv func(str
 	case event == sessionStartEvent:
 		answer = sessionStart(agent, cwd)
 	case event == promptEvent:
-		answer = lastTurn(p, getenv)
+		answer = lastTurn(agent, p, getenv)
 	case event == stopEvent:
 		answer = turnEnd(p, readable, getenv)
 	}
@@ -101,16 +101,19 @@ func workingDirectoryLine(cwd string) string {
 	return fmt.Sprintf(workingDirectoryNote, cwd, cwd)
 }
 
-// lastTurn adds [LastTurn] to the person's message (Claude Code, Codex) —
-// unless the review was switched off, the agent may not run commands (plan
-// mode), or the message is not a person's but a subagent's task (Codex sends
-// those with an agent_id). It holds nothing up, so a payload it cannot read
-// is no risk: the review comes all the same.
-func lastTurn(p payload, getenv func(string) string) any {
+// lastTurn adds [LastTurn] to the person's message, with a current-turn
+// reminder for Claude — unless the review was switched off, the agent may not
+// run commands (plan mode), or the message is not a person's but a subagent's
+// task. It holds nothing up, so an unreadable payload is no risk.
+func lastTurn(agent string, p payload, getenv func(string) string) any {
 	if switchedOff(getenv) || p.PermissionMode == "plan" || p.AgentID != "" {
 		return nil
 	}
-	return context(promptEvent, LastTurn)
+	text := LastTurn
+	if agent == "claude" {
+		text = claudeTurn
+	}
+	return context(promptEvent, text)
 }
 
 // turnEnd keeps Antigravity from stopping once, with [TurnEnd] — only at the

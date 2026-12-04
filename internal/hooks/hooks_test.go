@@ -177,8 +177,34 @@ func TestTheNextMessageBringsTheReviewOfTheLastTurn(t *testing.T) {
 			"not json",
 		} {
 			out, errw := call(agent, "UserPromptSubmit", payload)
-			if errw != "" || added(t, "UserPromptSubmit", out) != LastTurn {
+			want := LastTurn
+			if agent == "claude" {
+				want = claudeTurn
+			}
+			if errw != "" || added(t, "UserPromptSubmit", out) != want {
 				t.Fatalf("%s %s: %q %q", agent, payload, out, errw)
+			}
+		}
+	}
+}
+
+// Claude receives the same reminder even on the first message: the previous
+// turn is skipped there, but the current turn must still be checked before it
+// answers, including when this will be the last turn in the session.
+func TestClaudeReviewsTheCurrentTurnBeforeAnswering(t *testing.T) {
+	for _, payload := range []string{
+		`{"session_id":"new","prompt":"记住：月报先给组长核对"}`,
+		`{"session_id":"continuing","prompt":"问题的根因是什么"}`,
+		"not json",
+	} {
+		out, errw := call("claude", "UserPromptSubmit", payload)
+		if errw != "" {
+			t.Fatalf("payload %q: %s", payload, errw)
+		}
+		reminder := added(t, "UserPromptSubmit", out)
+		for _, want := range []string{"先回顾上一轮", "会话刚开始就跳过", "本轮有值得记的内容", "形成时", "当轮查重并写", "最终回复前", "本轮已处理过的不用重复", "没有要记的，不为此运行命令", "悄悄做", "除非用户明确询问记忆状态", "不要说“已记下”"} {
+			if !strings.Contains(reminder, want) {
+				t.Fatalf("payload %q: reminder lacks %q:\n%s", payload, want, reminder)
 			}
 		}
 	}
@@ -274,11 +300,11 @@ func TestNothingElseIsAnswered(t *testing.T) {
 	}
 }
 
-// Both reviews ask the two questions, name the command for each, and spell
+// The reviews ask the two questions, name the command for each, and spell
 // out the way through when there is nothing to do: say nothing of it. They
 // are short, since one comes with every turn.
 func TestTheReviewsAskAndLetGo(t *testing.T) {
-	for name, text := range map[string]string{"LastTurn": LastTurn, "TurnEnd": TurnEnd} {
+	for name, text := range map[string]string{"LastTurn": LastTurn, "ClaudeTurn": claudeTurn, "TurnEnd": TurnEnd} {
 		for _, want := range []string{write, "memory confirm", "--outcome verified", "--supersedes", "contradicted",
 			"用户要你记住的，一定记", "就不记", "没纠正、没拍板", "不要为此再去查", "不是用户",
 			"写前先 `memory search`", "查重，不是第二问的确认", "不要新开一条", "排查出根因、试出可行做法不算顺利，要记",
@@ -288,12 +314,14 @@ func TestTheReviewsAskAndLetGo(t *testing.T) {
 			}
 		}
 		// A review comes with every turn, so it stays one sentence per question;
-		// 780 (LastTurn, which also sends a new task to a search) or 720 (TurnEnd) characters is that with the three ways a
+		// 780 (LastTurn), 880 (Claude's additional current-turn reminder), or
+		// 720 (TurnEnd) characters is that with the three ways a
 		// memory can be wrong, the turns that need no write (and that a diagnosis
 		// or a way that worked out is not one), and the search before a write
 		// that keeps one topic from piling up, and the line that using a memory is
 		// not checking it.
-		if n := len([]rune(text)); (name == "LastTurn" && n > 780) || (name == "TurnEnd" && n > 720) {
+		limits := map[string]int{"LastTurn": 780, "ClaudeTurn": 880, "TurnEnd": 720}
+		if n := len([]rune(text)); n > limits[name] {
 			t.Fatalf("%s is %d characters: it comes with every turn", name, n)
 		}
 	}
@@ -318,7 +346,7 @@ func TestThePromptsAreForAnyKindOfWork(t *testing.T) {
 	if !strings.Contains(Note, worth) || !strings.Contains(Note, notWorth) || !strings.HasPrefix(Note, "[Memory]") {
 		t.Fatal("the session's prompt does not say what is worth keeping")
 	}
-	for name, prompt := range map[string]string{"Note": Note, "LastTurn": LastTurn, "TurnEnd": TurnEnd} {
+	for name, prompt := range map[string]string{"Note": Note, "LastTurn": LastTurn, "ClaudeTurn": claudeTurn, "TurnEnd": TurnEnd} {
 		if name != "Note" && (strings.Contains(prompt, worth) || !strings.Contains(prompt, "开头 [Memory] 说的标准") || !strings.Contains(prompt, "记学到了什么，不记发生了什么")) {
 			t.Fatalf("%s does not point back to the session's prompt, in short", name)
 		}

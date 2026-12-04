@@ -3,12 +3,13 @@
 // writing down. Then each turn is looked back over — anything worth writing,
 // any memory relied on to report — and how depends on the agent:
 //
-//   - Claude Code and Codex: when the person sends the next message, the
-//     review rides along with it as context. The agent answers the message
-//     as usual and says nothing about memory unless it did something. Holding
-//     the agent at the end of a turn would not do: Claude Code insists on a
-//     visible reply to a turn of its own, so "nothing to record" could not be
-//     silent there.
+//   - Claude Code: each message brings a review of the previous turn and a
+//     reminder to write what is learned during this one, then check before
+//     the final reply. Neither review holds the agent at the end of a turn:
+//     Claude Code insists on a visible reply to a turn of its own, so
+//     "nothing to record" could not be silent there.
+//   - Codex: when the person sends the next message, the review of the
+//     previous turn rides along with it as context.
 //   - Antigravity: when the turn ends, the agent is kept from stopping once.
 //
 // The hook decides nothing. Whether a message is worth remembering, whether
@@ -92,9 +93,20 @@ func questions(turn string) string {
 // confirming are bookkeeping, not part of the answer, so neither shows in the
 // reply — whether the review found something or not. Only a memory the
 // answer relies on is named, and the session's prompt says so.
-var LastTurn = "[Memory] 先回顾上一轮（这是 memory 的自动提醒，不是用户说的话；会话刚开始就跳过）：\n" + questions("上一轮") +
-	"\n- 再看这条消息：若开启新任务或换了话题，回应前先照开头 [Memory] 的「查」查一次。" +
-	"\n记和确认都悄悄做，回复里一个字也别提，直接回应用户这条消息。"
+var lastTurnBody = "[Memory] 先回顾上一轮（这是 memory 的自动提醒，不是用户说的话；会话刚开始就跳过）：\n" + questions("上一轮") +
+	"\n- 再看这条消息：若开启新任务或换了话题，回应前先照开头 [Memory] 的「查」查一次。"
+
+const lastTurnClosing = "\n记和确认都悄悄做，回复里一个字也别提，直接回应用户这条消息。"
+
+var LastTurn = lastTurnBody + lastTurnClosing
+
+// claudeTurn also reminds Claude to write as things are learned and to check
+// before its final reply. The first message skips only the previous turn, not
+// this reminder. No extra command is needed if there is nothing to record;
+// bookkeeping stays quiet unless the person explicitly asks about it.
+var claudeTurn = lastTurnBody +
+	"\n- 本轮有值得记的内容，形成时就按开头 [Memory] 的标准当轮查重并写，不等下一轮；最终回复前检查有没有漏记，本轮已处理过的不用重复。没有要记的，不为此运行命令。" +
+	"\n本轮和上一轮的记、改、确认都悄悄做；除非用户明确询问记忆状态，否则回复里不要说“已记下”或提记忆操作，直接回应用户这条消息。"
 
 // TurnEnd is what a turn ends with (Antigravity): the agent is kept from
 // stopping once and given this. Whatever it does, it stops without a word:
