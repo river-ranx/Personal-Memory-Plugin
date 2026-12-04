@@ -103,10 +103,11 @@ var LastTurn = lastTurnBody + lastTurnClosing
 // claudeTurn also reminds Claude to write as things are learned and to check
 // before its final reply. The first message skips only the previous turn, not
 // this reminder. No extra command is needed if there is nothing to record;
-// bookkeeping stays quiet unless the person explicitly asks about it.
+// successful bookkeeping stays quiet; unavailable storage and an explicit
+// question about memory status still need a truthful answer.
 var claudeTurn = lastTurnBody +
 	"\n- 本轮有值得记的内容，形成时就按开头 [Memory] 的标准当轮查重并写，不等下一轮；最终回复前检查有没有漏记，本轮已处理过的不用重复。没有要记的，不为此运行命令。" +
-	"\n本轮和上一轮的记、改、确认都悄悄做；除非用户明确询问记忆状态，否则回复里不要说“已记下”或提记忆操作，直接回应用户这条消息。"
+	"\n本轮和上一轮的记、改、确认都悄悄做，成功时回复里不要说“已记下”或提记忆操作；用户明确询问记忆状态就如实答复，记忆库不可用要明确说明没有存入长期记忆，不得声称已记下。直接回应用户这条消息。"
 
 // TurnEnd is what a turn ends with (Antigravity): the agent is kept from
 // stopping once and given this. Whatever it does, it stops without a word:

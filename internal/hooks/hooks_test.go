@@ -202,7 +202,7 @@ func TestClaudeReviewsTheCurrentTurnBeforeAnswering(t *testing.T) {
 			t.Fatalf("payload %q: %s", payload, errw)
 		}
 		reminder := added(t, "UserPromptSubmit", out)
-		for _, want := range []string{"先回顾上一轮", "会话刚开始就跳过", "本轮有值得记的内容", "形成时", "当轮查重并写", "最终回复前", "本轮已处理过的不用重复", "没有要记的，不为此运行命令", "悄悄做", "除非用户明确询问记忆状态", "不要说“已记下”"} {
+		for _, want := range []string{"先回顾上一轮", "会话刚开始就跳过", "本轮有值得记的内容", "形成时", "当轮查重并写", "最终回复前", "本轮已处理过的不用重复", "没有要记的，不为此运行命令", "悄悄做", "用户明确询问记忆状态就如实答复", "记忆库不可用要明确说明没有存入长期记忆", "不得声称已记下", "不要说“已记下”"} {
 			if !strings.Contains(reminder, want) {
 				t.Fatalf("payload %q: reminder lacks %q:\n%s", payload, want, reminder)
 			}
