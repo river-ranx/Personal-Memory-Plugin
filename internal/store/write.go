@@ -67,6 +67,7 @@ func (s *Store) touchRepeated(err error) {
 
 // insert is [Store.Write] inside a transaction the caller owns.
 func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
+	replacedText := ""
 	if d.Supersedes != nil {
 		old, err := load(tx, *d.Supersedes)
 		if err != nil {
@@ -81,10 +82,19 @@ func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
 		// An agent rewording a memory says the new text; what it was, and
 		// the words it was found by, carry over.
 		d = d.inherit(old)
+		replacedText = old.Content
 	}
 	d, err := d.normalize()
 	if err != nil {
 		return 0, err
+	}
+	// Superseding says the text has changed. The same text is a wish to change
+	// something else about the memory — its kind, keywords or project — which an
+	// edit does in place; a second row of the same words only leaves the old one
+	// behind in the table, for whatever reads it directly.
+	if d.Supersedes != nil && d.Content == replacedText {
+		return 0, invalid("the text is the same as %s's: superseding is for text that has changed. To change its kind, keywords or project use `memory edit %d` (--kind, --keywords, --set-project, --global)",
+			FormatID(*d.Supersedes), *d.Supersedes)
 	}
 	if err := screen(d); err != nil {
 		return 0, err
@@ -186,7 +196,11 @@ type Edit struct {
 	Source  string
 	// Global drops the memory's project: it then applies wherever the work is
 	// done. Left false, the project stays as it is.
-	Global      bool
+	Global bool
+	// Project moves the memory to this project (already normalized); nil keeps
+	// the one it has. Not for use with Global, which drops it: the caller refuses
+	// both, and Global would win.
+	Project     *string
 	Keywords    []string
 	AddKeywords []string
 }
@@ -215,6 +229,9 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 		}
 		if e.Source != "" {
 			d.Source = e.Source
+		}
+		if e.Project != nil {
+			d.Project = e.Project
 		}
 		d.Global = e.Global
 		if e.Keywords != nil {

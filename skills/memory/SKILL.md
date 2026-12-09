@@ -25,7 +25,7 @@ memory add - --kind practice <<'TEXT'   # 正文长、带引号或反引号时�
 多行正文
 TEXT
 memory confirm 12                       # 用到了、没发现问题
-memory edit 12 --kind preference        # 写错了类型：原地改，id 不变
+memory edit 12 --kind preference        # 写错了类型：原地改，id 不变；归属项目写错用 --set-project DIR
 memory show 12 | list | archive 12 | delete 12
 ```
 

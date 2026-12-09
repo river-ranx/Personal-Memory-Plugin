@@ -114,7 +114,7 @@ func TestReplacingAMemoryJustWrittenPointsToEdit(t *testing.T) {
 	if !strings.Contains(out, "#1 was written only 0 min ago") || !strings.Contains(out, "memory edit 1 --content") {
 		t.Fatalf("recent: %q", out)
 	}
-	_, out = r.memory("", "add", "VibeClub 重传后权限可能被重置，要核对", "--supersedes", "2", "--json")
+	_, out = r.memory("", "add", "VibeClub 重传后权限可能被重置，上传前要先核对", "--supersedes", "2", "--json")
 	if !strings.Contains(out, `"replacedRecently":{"id":2,"minutes":0}`) {
 		t.Fatalf("json: %q", out)
 	}

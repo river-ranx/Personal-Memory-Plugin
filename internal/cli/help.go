@@ -17,13 +17,14 @@ type flagSpec struct{ name, value, desc string }
 
 // spec is one memory command: how to use it, which flags it takes, what it does.
 type spec struct {
-	summary string     // one line, in the list of commands
-	args    string     // the positional arguments, as written in the usage line
-	flags   []flagSpec // every flag it takes, besides --project and --json
-	needs   []string   // the flags of these it cannot do without, shown unbracketed
-	aliases []string   // flags it takes without listing: spellings an agent may use
-	reads   bool       // it only reads: it still answers where the database cannot be written
-	help    string     // everything else: what it does, what it prints, tips, examples
+	summary string            // one line, in the list of commands
+	args    string            // the positional arguments, as written in the usage line
+	flags   []flagSpec        // every flag it takes, besides --project and --json
+	needs   []string          // the flags of these it cannot do without, shown unbracketed
+	aliases []string          // flags it takes without listing: spellings an agent may use
+	notFlag map[string]string // flags it does not take that an agent may expect to, and why
+	reads   bool              // it only reads: it still answers where the database cannot be written
+	help    string            // everything else: what it does, what it prints, tips, examples
 	run     func(command) error
 }
 
@@ -80,7 +81,11 @@ func (sp spec) check(name string, f flags) error {
 				takes = append(takes, "--"+n)
 			}
 		}
-		return usageErr("memory %s has no --%s flag (it takes: %s)", name, flag, strings.Join(takes, ", "))
+		why := ""
+		if reason := sp.notFlag[flag]; reason != "" {
+			why = ": " + reason
+		}
+		return usageErr("memory %s has no --%s flag%s (it takes: %s)", name, flag, why, strings.Join(takes, ", "))
 	}
 	return nil
 }
@@ -150,6 +155,9 @@ var commands = map[string]spec{
 		reads:   true,
 		summary: "find memories relevant to some words",
 		args:    "<words...>",
+		notFlag: map[string]string{
+			"global": "search looks through every memory, global ones included, and --project only reorders; --global is for writing (add, edit)",
+		},
 		flags: []flagSpec{
 			{"limit", "N", "how many to return (default 5, at most 20)"},
 			{"kind", "KIND", "only this kind (rule | decision | preference | practice | fact)"},
@@ -166,14 +174,19 @@ WHAT IT DOES
   confirmed as used or verified often rank higher; contradicted ones, and ones
   unused for months, rank lower.
   Not returned: archived memories, and memories a newer one replaced.
+  Scope: search always looks through every memory, global ones included; there
+  is no --global here (that flag is for writing).
   Each memory returned is noted (once a day at most), which keeps it from
   fading; it counts as used only when you say so with memory confirm.
 
 OUTPUT
   At most --limit results, best first; each is a header line and then the text
   as written, with a blank line between results (see READING RESULTS in
-  memory --help). When more matched than --limit shows, a last line says how
-  many ("34 matched; showing 5"). Nothing found prints "No memories match." and
+  memory --help). When more relevant results exist than --limit shows, a last
+  line says how many and what to do ("12 relevant; showing 5. To see the rest:
+  --limit up to 20, or --kind to narrow, or a more specific word."). Only
+  results worth reading are counted: a word found in many memories does not
+  inflate it, and "30+" means at least that many. Nothing found prints "No memories match." and
   what to try; a one-character Chinese word says why it cannot match.
   Where the database cannot be written (a sandbox, a read-only mount) search
   still answers from it and says so on stderr: nothing is noted about the hits.
@@ -295,6 +308,10 @@ SUPERSEDING
   kind and keywords you leave out are carried over from #N. #N is not
   returned by search while this memory is in use; delete or archive this one and
   #N is current again. #N must be in use itself (not archived or already replaced).
+  The text must have changed: the same text is refused, since a different kind,
+  keywords or project is an edit (memory edit N --kind / --keywords /
+  --set-project). A rewrite that changes only a word or a value is stored and
+  answered with the note that an edit would have done.
 
 ANSWERS
   Stored #12.                      stored; 12 is its id. A line may follow naming
@@ -302,7 +319,8 @@ ANSWERS
                                    over 250 characters and may be two memories, or that
                                    it holds many numbers or reads like progress or a to-do,
                                    or that the memory it replaces was written under an
-                                   hour ago and an edit would do (all still stored).
+                                   hour ago, or that the text is nearly the same and an
+                                   edit would do (all still stored).
   Not stored: already remembered   names the existing memory (#5), says "add it
                                    again with --supersedes #5" if yours is newer
                                    or more precise, otherwise leave it; then shows it.
@@ -330,12 +348,13 @@ EXAMPLES
 			{"add-keywords", "a,b,c", "add these to the keywords it has, keeping them (a word it has already is not repeated; at most 10 in all; --add-keyword is the same)"},
 			{"content", "TEXT", "replace its text (give \"-\" to read it from stdin)"},
 			{"global", "", "drop its project: it holds wherever the work is done (see SCOPE in the help of add)"},
+			{"set-project", "DIR", "move it to this project (not --project, which on every command only says where the command runs and never moves a memory)"},
 		},
 		aliases: []string{"keyword", "add-keyword"},
 		help: `
 WHAT IT DOES
   Corrects a memory that was written wrong — the wrong kind, a missing keyword,
-  a typo. It keeps the id, the history and the age, so what other memories,
+  the wrong project, a typo. It keeps the id, the history and the age, so what other memories,
   notes and sessions cite stays valid. Nothing in it says the memory has
   changed: for that, add a new memory with --supersedes (see SUPERSEDING in
   the help of add),
@@ -372,6 +391,7 @@ EXAMPLES
   memory edit 12 --add-keywords 截屏,闪退
   memory edit 12 --keywords -
   memory edit 12 --global
+  memory edit 12 --set-project /Users/me/work/app
   memory edit 12 --content "周报先给组长过目再发全组，她要先核对数字"`,
 		run: command.edit,
 	},

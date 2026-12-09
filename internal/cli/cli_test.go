@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -616,17 +617,107 @@ func TestASearchSaysWhenItShowsFewerThanItFoundAndWhy(t *testing.T) {
 		r.add(text)
 	}
 	code, out := r.memory("", "search", "报销", "--limit", "100")
-	if code != 0 || strings.Contains(out, "matched; showing") {
+	if code != 0 || strings.Contains(out, "relevant; showing") {
 		t.Fatalf("seven match and all are shown, so there is nothing to say: %d %q", code, out)
 	}
 	_, out = r.memory("", "search", "报销", "--limit", "3")
-	if !strings.Contains(out, "7 matched; showing 3") {
+	if !strings.Contains(out, "7 relevant; showing 3. To see the rest: --limit up to 20") {
 		t.Fatalf("a limit does not say what it left out: %q", out)
+	}
+	// The count is of what is worth reading: --json keeps the raw match count too.
+	_, out = r.memory("", "search", "报销", "--limit", "3", "--json")
+	if !strings.Contains(out, `"matched":7`) || !strings.Contains(out, `"relevant":7`) {
+		t.Fatalf("json: %q", out)
 	}
 	if code, out := r.memory("", "list", "--kind", "prefer"); code != 1 || !strings.Contains(out, "must be one of") {
 		t.Fatalf("a mistyped kind: %d %q", code, out)
 	}
 	if code, out := r.memory("", "search", "图"); code != 0 || !strings.Contains(out, "single character") {
+		t.Fatalf("%d %q", code, out)
+	}
+}
+
+// The same text is not a change, so superseding with it is refused and points
+// to the edit that does what was meant; a rewrite of a value or a word is stored
+// with the note that an edit would have done.
+func TestSupersedingWithTheSameTextPointsToEdit(t *testing.T) {
+	r := newRun(t)
+	r.add("页面设置弹窗预览的灰带占纸张高度百分之五", "--kind", "fact")
+	code, out := r.memory("", "add", "页面设置弹窗预览的灰带占纸张高度百分之五", "--supersedes", "1", "--project", "/tmp/other")
+	if code == 0 || !strings.Contains(out, "the text is the same as #1's") || !strings.Contains(out, "--set-project") {
+		t.Fatalf("%d %q", code, out)
+	}
+	if _, out := r.memory("", "list", "--all"); strings.Contains(out, "#2") {
+		t.Fatalf("a refused rewrite stored a row: %q", out)
+	}
+	r.age(2 * 3600)
+	code, out = r.memory("", "add", "页面设置弹窗预览的灰带占纸张高度百分之二点五", "--supersedes", "1")
+	if code != 0 || !strings.Contains(out, "Stored #2.") {
+		t.Fatalf("%d %q", code, out)
+	}
+	r.add("每次发版前都要先在干净的虚拟机里跑一遍完整安装流程并核对签名证书有效期", "--kind", "practice")
+	_, out = r.memory("", "add", "每次发版前都要先在干净的虚拟机里跑一遍完整安装流程并核对签名证书有效期限", "--supersedes", "3")
+	if !strings.Contains(out, "nearly the same as #3's") || !strings.Contains(out, "memory edit 3 --content") {
+		t.Fatalf("a one-word rewrite drew no note: %q", out)
+	}
+}
+
+// --set-project moves a memory; --project, which every command takes to say where
+// it runs, never does, and --global cannot be combined with it.
+func TestEditSetProjectMovesAMemoryAndProjectDoesNot(t *testing.T) {
+	r := newRun(t)
+	r.add("本机 git 凭证走 gh，默认账号没有该组织的推送权限", "--kind", "practice", "--project", "/tmp/old")
+	r.memory("", "edit", "1", "--kind", "fact", "--project", "/tmp/elsewhere")
+	if _, out := r.memory("", "show", "1"); !strings.Contains(out, "/tmp/old") {
+		t.Fatalf("--project moved the memory: %q", out)
+	}
+	code, out := r.memory("", "edit", "1", "--set-project", "/tmp/new")
+	if code != 0 || !strings.Contains(out, "Updated #1.") {
+		t.Fatalf("%d %q", code, out)
+	}
+	if _, out := r.memory("", "show", "1"); !strings.Contains(out, "/tmp/new") || strings.Contains(out, "/tmp/old") {
+		t.Fatalf("not moved: %q", out)
+	}
+	if code, out := r.memory("", "edit", "1", "--set-project", "/tmp/new", "--global"); code == 0 || !strings.Contains(out, "cannot be used together") {
+		t.Fatalf("%d %q", code, out)
+	}
+}
+
+// A word found in most of the store makes "matched" huge, but those memories
+// are not results that were left out: the note counts only what is worth
+// reading, or an agent learns to skip it.
+func TestTheLeftOutCountIgnoresMemoriesThatShareOnlyACommonWord(t *testing.T) {
+	r := newRun(t)
+	word := func(i int, suffix string) string {
+		return fmt.Sprintf("w%c%c%s", 'a'+i/26, 'a'+i%26, suffix)
+	}
+	for i := 0; i < 40; i++ {
+		r.add("Folio " + word(i, "x") + " " + word(i, "y") + " " + word(i, "z"))
+	}
+	r.add("Folio 发版先 notarize 再 staple 才能分发 dmg")
+	code, out := r.memory("", "search", "Folio notarize staple", "--limit", "1")
+	if code != 0 || strings.Contains(out, "relevant; showing") || strings.Contains(out, "matched") {
+		t.Fatalf("one memory is relevant and it is shown, so nothing was left out: %d %q", code, out)
+	}
+	_, out = r.memory("", "search", "Folio notarize staple", "--json")
+	if !strings.Contains(out, `"matched":41`) || !strings.Contains(out, `"relevant":1`) {
+		t.Fatalf("json should keep the raw count and the relevant one: %q", out)
+	}
+	r.add("notarize 失败多半是缺 hardened runtime，先 codesign --options runtime")
+	r.add("staple 要在 notarize 通过之后做，否则报 ticket 不存在")
+	_, out = r.memory("", "search", "Folio notarize staple", "--limit", "1")
+	if !strings.Contains(out, "3 relevant; showing 1.") {
+		t.Fatalf("three are relevant and one is shown: %q", out)
+	}
+}
+
+// --global is for writing; search says why it is not taken instead of a bare
+// refusal, since an agent reads its symmetry with add as a filter.
+func TestSearchExplainsWhyItHasNoGlobalFlag(t *testing.T) {
+	r := newRun(t)
+	r.add("发版只走 release 分支，因为 main 不触发签名流水线")
+	code, out := r.memory("", "search", "发版", "--global")
+	if code == 0 || !strings.Contains(out, "has no --global flag") || !strings.Contains(out, "global ones included") {
 		t.Fatalf("%d %q", code, out)
 	}
 }

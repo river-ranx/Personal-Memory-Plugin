@@ -102,3 +102,7 @@ func jaccard(a, b map[string]struct{}) float64 {
 	}
 	return float64(both) / float64(len(a)+len(b)-both)
 }
+
+// Similarity is how alike two texts' words are, from 0 to 1: the overlap that
+// [duplicateThreshold] is measured in.
+func Similarity(a, b string) float64 { return jaccard(wordSet(a), wordSet(b)) }

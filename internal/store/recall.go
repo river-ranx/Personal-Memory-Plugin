@@ -11,6 +11,10 @@ import (
 // them are returned.
 const candidateLimit = 30
 
+// MaxCandidates is the most results a search can call relevant: past it the
+// count is a floor.
+const MaxCandidates = candidateLimit
+
 // MaxSearchLimit bounds one search.
 const MaxSearchLimit = 20
 
@@ -76,21 +80,29 @@ func (s *Store) SearchKind(query string, project *string, kind string, limit int
 	return found.Hits, err
 }
 
-// Found is a search's answer: the memories returned, and how many the query
-// matched in all. A caller that shows fewer than matched says so: a limit
-// that silently drops results looks like a memory that is not there.
+// Found is a search's answer: the memories returned, how many the query
+// matched in all, and how many of those are worth reading.
+//
+// Matched counts every memory that shares any one word with the query, so a
+// word found in half the store makes it huge; it is a fact about the query, not
+// a number of results that were left out. Relevant is what is left after the
+// weak matches are cut (see [weakMatch]), capped at [candidateLimit]: it is the
+// number a caller that shows fewer says, since a limit that silently drops
+// results looks like a memory that is not there, and a count that is mostly
+// noise teaches an agent to ignore the note.
 type Found struct {
-	Hits    []Hit
-	Matched int
+	Hits     []Hit
+	Matched  int
+	Relevant int
 }
 
 // Find is [Store.Search] with the count of everything the query matched,
 // before the limit.
 func (s *Store) Find(query string, project *string, kind string, limit int) (Found, error) {
 	now := s.now()
-	hits, matched, err := s.recall(query, project, kind, min(max(limit, 1), MaxSearchLimit), now)
+	hits, matched, relevant, err := s.recall(query, project, kind, min(max(limit, 1), MaxSearchLimit), now)
 	if err != nil || len(hits) == 0 {
-		return Found{Hits: hits, Matched: matched}, err
+		return Found{Hits: hits, Matched: matched, Relevant: relevant}, err
 	}
 	ids := make([]int64, len(hits))
 	for i, h := range hits {
@@ -105,13 +117,13 @@ func (s *Store) Find(query string, project *string, kind string, limit int) (Fou
 	if s.readOnly == nil {
 		_ = s.recordHits(ids, now, project)
 	}
-	return Found{Hits: hits, Matched: matched}, nil
+	return Found{Hits: hits, Matched: matched, Relevant: relevant}, nil
 }
 
-func (s *Store) recall(query string, project *string, kind string, limit int, now uint64) ([]Hit, int, error) {
+func (s *Store) recall(query string, project *string, kind string, limit int, now uint64) (hits []Hit, matched, relevant int, err error) {
 	terms := searchTerms(query)
 	if len(terms) == 0 || limit <= 0 {
-		return []Hit{}, 0, nil
+		return []Hit{}, 0, 0, nil
 	}
 	// The best matches are picked inside FTS5 first — its `rank` column with
 	// the weights set lets it keep only the top ones while it scans — and
@@ -126,7 +138,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
               ORDER BY best.score
               LIMIT ?4`, matchQuery(terms), bm25Rank, 2*candidateLimit, candidateLimit, kind)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	type candidate struct {
 		Record
@@ -138,24 +150,23 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 		r, err := scanRecord(rows, &c.bm25)
 		if err != nil {
 			rows.Close()
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		c.Record = r
 		candidates = append(candidates, c)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	// How many the query matched in all, before the limit — asked after the
 	// rows are closed, since the store has one connection.
-	var matched int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM memories_fts
                               JOIN memories m ON m.id = memories_fts.memory_id
                              WHERE memories_fts MATCH ?1 AND m.state = 'active'
                                AND NOT `+replaced+` AND (?2 = '' OR m.kind = ?2)`,
 		matchQuery(terms), kind).Scan(&matched); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	best := 0.0
 	for _, c := range candidates {
@@ -163,20 +174,21 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	}
 	var corpus int
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM memories m WHERE m.state = 'active' AND NOT " + replaced).Scan(&corpus); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	if corpus >= weakMatchCorpus {
 		// bm25 is negative, stronger is lower: keep what is at least weakMatch
 		// of the best.
 		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.bm25 > best*weakMatch })
 	}
+	relevant = len(candidates)
 	ids := make([]int64, len(candidates))
 	for i, c := range candidates {
 		ids[i] = c.ID
 	}
 	allCounts, err := countsOf(s.db, ids, now)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	owners := make(map[int64]*string, len(candidates))
 	for _, c := range candidates {
@@ -184,9 +196,9 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	}
 	allAway, err := awayOf(s.db, ids, now, project, owners)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	hits := make([]Hit, 0, len(candidates))
+	hits = make([]Hit, 0, len(candidates))
 	for _, c := range candidates {
 		counts := allCounts[c.ID]
 		days := daysUnused(c.Record, counts, now)
@@ -214,7 +226,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
-	return hits, matched, nil
+	return hits, matched, relevant, nil
 }
 
 // Entry is one memory with its counts and decay.

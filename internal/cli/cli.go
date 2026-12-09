@@ -333,16 +333,36 @@ func (c command) search() error {
 	hits := found.Hits
 	shown := min(limit, store.MaxSearchLimit)
 	if c.flags.has("json") {
-		return c.json(map[string]any{"memories": views(hits), "matched": found.Matched, "limit": shown})
+		return c.json(map[string]any{"memories": views(hits), "matched": found.Matched, "relevant": found.Relevant, "limit": shown})
 	}
 	if len(hits) == 0 {
 		fmt.Fprintln(c.env.Stdout, c.noMatch(query, kind))
 	}
 	c.printAll(hits, project)
-	if found.Matched > len(hits) {
-		fmt.Fprintf(c.env.Stdout, "\n%d matched; showing %d (--limit goes up to %d).\n", found.Matched, len(hits), store.MaxSearchLimit)
+	if found.Relevant > len(hits) {
+		fmt.Fprintln(c.env.Stdout, "\n"+moreRelevant(found.Relevant, len(hits), kind))
 	}
 	return nil
+}
+
+// moreRelevant is the last line of a search that left relevant results out: how
+// many, and what to do about it. Only results worth reading are counted (see
+// [store.Found]), so the line is rare and means something. At the cap the count
+// is a floor, and raising --limit past what is shown cannot reach the rest.
+func moreRelevant(relevant, shown int, kind string) string {
+	count := fmt.Sprintf("%d relevant", relevant)
+	if relevant >= store.MaxCandidates {
+		count = fmt.Sprintf("%d+ relevant", relevant)
+	}
+	var next []string
+	if shown < store.MaxSearchLimit {
+		next = append(next, fmt.Sprintf("--limit up to %d", store.MaxSearchLimit))
+	}
+	if kind == "" {
+		next = append(next, "--kind to narrow")
+	}
+	next = append(next, "a more specific word")
+	return fmt.Sprintf("%s; showing %d. To see the rest: %s.", count, shown, strings.Join(next, ", or "))
 }
 
 // noMatch is what to try when a search found nothing. A one-character Chinese
@@ -406,9 +426,11 @@ func (c command) add() error {
 	var m store.Record
 	// How long ago the memory being replaced was written, before it is replaced.
 	replacedAge := time.Duration(-1)
+	replacedText := ""
 	if d.Supersedes != nil {
 		if old, err := c.s.Entry(*d.Supersedes); err == nil {
 			replacedAge = time.Since(time.Unix(int64(old.CreatedAt), 0))
+			replacedText = old.Content
 		}
 	}
 	if strings.TrimSpace(d.Kind) == "" && d.Supersedes == nil {
@@ -456,10 +478,17 @@ func (c command) add() error {
 	// or too early; a fix to that is an edit, which keeps one memory and its id.
 	// Said, not refused: what it says may really have changed since.
 	recentlyReplaced := d.Supersedes != nil && replacedAge >= 0 && replacedAge < recentWrite
+	// A rewrite that changes a word or a value is a correction, and an edit makes
+	// it without leaving the wrong version behind. Said, not refused: what it says
+	// may really have changed since. (The same text is refused by the store.)
+	nearlySame := d.Supersedes != nil && replacedText != "" && store.Similarity(replacedText, m.Content) >= nearlySameText
 	if c.flags.has("json") {
 		answer := map[string]any{"memory": view(store.Hit{Record: m, Decay: 1})}
 		if len(hints) > 0 {
 			answer["hints"] = hintViews(hints, m.ID)
+		}
+		if nearlySame {
+			answer["nearlyUnchanged"] = *d.Supersedes
 		}
 		if recentlyReplaced {
 			answer["replacedRecently"] = map[string]any{"id": *d.Supersedes, "minutes": int(replacedAge / time.Minute)}
@@ -496,6 +525,10 @@ func (c command) add() error {
 	for _, h := range hintViews(hints, m.ID) {
 		fmt.Fprintln(c.env.Stdout, h.Text)
 	}
+	if nearlySame {
+		fmt.Fprintf(c.env.Stdout, "The text is nearly the same as %s's. If only a word or a value was wrong, `memory edit %d --content …` corrects it in place and leaves no old version; supersede when what it says has changed since.\n",
+			store.FormatID(*d.Supersedes), *d.Supersedes)
+	}
 	if recentlyReplaced {
 		fmt.Fprintf(c.env.Stdout, "%s was written only %d min ago. If it was written wrong or too early, `memory edit %d --content …` corrects it in place and keeps one memory; supersede when what it says has changed since.\n",
 			store.FormatID(*d.Supersedes), int(replacedAge/time.Minute), *d.Supersedes)
@@ -506,6 +539,12 @@ func (c command) add() error {
 // recentWrite is how new a memory is that a replacement of it is noted: what is
 // replaced within the hour was most likely never settled.
 const recentWrite = time.Hour
+
+// nearlySameText is how much of its words a rewrite shares with the memory it
+// replaces for the answer to say that an edit would have done: well above what
+// a reworded repeat measures (see store.duplicateThreshold), where the words
+// are the same and a value or two differs.
+const nearlySameText = 0.8
 
 // hintView is a write hint as --json gives it.
 type hintView struct {
@@ -637,6 +676,19 @@ func (c command) edit() error {
 		return err
 	}
 	e := store.Edit{Kind: c.flags.one("kind"), Global: c.flags.has("global")}
+	// Moving a memory has its own flag: --project on every command means the
+	// directory the command runs for, and an agent adds it to an edit out of
+	// habit, which must not move the memory.
+	if c.flags.has("set-project") {
+		if e.Global {
+			return usageErr("--global and --set-project cannot be used together: a global memory has no project")
+		}
+		project := store.NormalizeProject(c.flags.one("set-project"))
+		if project == "" {
+			return usageErr("--set-project needs a directory")
+		}
+		e.Project = &project
+	}
 	if e.Kind != "" {
 		if e.Kind, err = c.kind(); err != nil {
 			return err
@@ -672,8 +724,8 @@ func (c command) edit() error {
 			return usageErr("--add-keywords needs the words to add")
 		}
 	}
-	if e.Content == nil && e.Kind == "" && e.Source == "" && e.Keywords == nil && e.AddKeywords == nil && !e.Global {
-		return usageErr("edit needs something to change: --kind, --source, --keywords, --add-keywords, --content or --global")
+	if e.Content == nil && e.Kind == "" && e.Source == "" && e.Keywords == nil && e.AddKeywords == nil && !e.Global && e.Project == nil {
+		return usageErr("edit needs something to change: --kind, --source, --keywords, --add-keywords, --content, --set-project or --global")
 	}
 	m, err := c.s.Update(id, e)
 	var duplicate *store.Duplicate
