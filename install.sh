@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs memory: the command line, and its skill and hooks for every agent
-# found on this machine (Claude Code, Codex, Antigravity).
+# found on this machine (Claude Code, Codex, Antigravity, Pi).
 #
 #   curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/main/install.sh | sh
 #
@@ -59,7 +59,7 @@ main() {
 
 	agents="${MEMORY_AGENTS:-$(found_agents)}"
 	if [ -z "$agents" ]; then
-		say "No Claude Code, Codex or Antigravity found. Set one up later with: $bin install <claude|codex|antigravity>"
+		say "No Claude Code, Codex, Antigravity or Pi found. Set one up later with: $bin install <claude|codex|antigravity|pi>"
 	else
 		# shellcheck disable=SC2086 # one word per agent
 		"$bin" install $agents
@@ -92,6 +92,7 @@ found_agents() {
 	if [ -d "$HOME/.claude" ] || command -v claude >/dev/null 2>&1; then list="$list claude"; fi
 	if [ -d "${CODEX_HOME:-$HOME/.codex}" ] || command -v codex >/dev/null 2>&1; then list="$list codex"; fi
 	if [ -d "$HOME/.gemini" ] || command -v agy >/dev/null 2>&1; then list="$list antigravity"; fi
+	if [ -d "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" ] || command -v pi >/dev/null 2>&1; then list="$list pi"; fi
 	printf '%s' "${list# }"
 }
 

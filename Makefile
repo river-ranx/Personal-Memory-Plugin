@@ -1,6 +1,6 @@
 GO     ?= $(shell command -v go 2>/dev/null || echo /usr/local/go/bin/go)
 PREFIX ?= $(HOME)/.local
-AGENTS ?= claude codex antigravity
+AGENTS ?= claude codex antigravity pi
 
 # The platforms a release carries; install.sh picks one by `uname`.
 PLATFORMS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64

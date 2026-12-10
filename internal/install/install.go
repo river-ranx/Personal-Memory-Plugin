@@ -2,8 +2,8 @@
 // agent reads them, pointing at this binary, and takes them out again.
 //
 // It only ever touches what is its own: the skill's directory, the hook
-// entries whose command runs `memory hook`, and Antigravity's `memory`
-// hook entry. Everything else in a config file is kept; the file as it was
+// entries whose command runs `memory hook`, Antigravity's `memory` hook entry,
+// and Pi's extension file `memory.ts`. Everything else in a config file is kept; the file as it was
 // before memory first changed it is saved beside it as `<file>.memory-backup`.
 package install
 
@@ -120,8 +120,15 @@ func targetOf(agent string, getenv func(string) string) (target, error) {
 		t := target{skills: filepath.Join(dir, "skills"), hooks: filepath.Join(dir, "hooks.json")}
 		t.setHooks = func(bin string) error { return setNamedHook(t.hooks, bin) }
 		return t, nil
+	case "pi":
+		// Pi has no command hooks: its "hooks" are one extension file, which
+		// asks `memory hook pi` what to add.
+		dir := dirOr("PI_CODING_AGENT_DIR", ".pi", "agent")
+		t := target{skills: filepath.Join(dir, "skills"), hooks: filepath.Join(dir, "extensions", "memory.ts")}
+		t.setHooks = func(bin string) error { return setPiExtension(t.hooks, bin) }
+		return t, nil
 	}
-	return target{}, fmt.Errorf("unknown agent %q (claude, codex, antigravity)", agent)
+	return target{}, fmt.Errorf("unknown agent %q (%s)", agent, strings.Join(hooks.Agents, ", "))
 }
 
 // binary is this executable's real path, which the hooks and the skill
@@ -232,6 +239,34 @@ func setNamedHook(path, bin string) error {
 		root[SkillName] = entry
 	}
 	return writeJSON(path, root)
+}
+
+// piMarker is the first line of the extension memory installs: what tells it
+// from a file of the person's own, which is never replaced or removed.
+const piMarker = "// Installed by `memory install pi`"
+
+// setPiExtension writes Pi's memory extension running bin, or removes it for
+// "". A memory.ts that is not ours is an error, not overwritten.
+func setPiExtension(path, bin string) error {
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err == nil && !strings.HasPrefix(string(old), piMarker) {
+		return fmt.Errorf("%s is not memory's extension (it does not start with %q); move it aside, then install again", path, piMarker)
+	}
+	if bin == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	quoted, _ := json.Marshal(bin) // a path as the inside of a JavaScript string
+	src := strings.ReplaceAll(memory.PiExtension, "{{MEMORY_JS}}", string(quoted[1:len(quoted)-1]))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(src), 0o644)
 }
 
 func readJSON(path string) (map[string]any, error) {

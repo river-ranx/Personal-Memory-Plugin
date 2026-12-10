@@ -523,19 +523,20 @@ var otherHelp = map[string]string{
 	"install": `memory install — set up the skill and the hooks
 
 USAGE
-  memory install <agent...>        agents: claude, codex, antigravity
+  memory install <agent...>        agents: claude, codex, antigravity, pi
 
 Puts the memory skill and two hooks where each agent reads them: one on session
 start, which gives the agent the prompt about its memory; one that has it look
 back over each turn, to write down and confirm (with the next message for
-Claude Code and Codex, at the turn's end for Antigravity). It only touches its own
-entries and keeps a copy of a config file it changes as <file>.memory-backup.
+Claude Code, Codex and Pi, at the turn's end for Antigravity). Pi has no hooks:
+for it the two are one extension, <pi dir>/extensions/memory.ts. It only touches
+its own entries and keeps a copy of a config file it changes as <file>.memory-backup.
 Codex asks you to trust new hooks: run /hooks in Codex once. A person runs this,
 once; an agent has no need to.`,
 	"uninstall": `memory uninstall — remove the skill and the hooks
 
 USAGE
-  memory uninstall <agent...>      agents: claude, codex, antigravity
+  memory uninstall <agent...>      agents: claude, codex, antigravity, pi
 
 Takes out what memory install put in place, and nothing else. A person runs this.`,
 	"update": `memory update — upgrade to the latest release now
@@ -616,7 +617,7 @@ USAGE
   memory hook <agent> <event>
 
 Called by an agent, not run by hand. On SessionStart it prints the prompt that
-tells the agent about its memory. On UserPromptSubmit (Claude Code, Codex) it
+tells the agent about its memory. On UserPromptSubmit (Claude Code, Codex, Pi) it
 adds a review of the last turn to the message; on Stop (Antigravity) it holds
 the agent back once with a review of the turn: write down what is worth
 keeping, confirm the memories relied on. Both in the agent's own format.

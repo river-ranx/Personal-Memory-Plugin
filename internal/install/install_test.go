@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -83,6 +84,82 @@ func TestAntigravityHookIsOneNamedEntry(t *testing.T) {
 	}
 	if root = read(t, path); len(root) != 1 || root["lint"] == nil {
 		t.Fatalf("after uninstall: %s", dump(root))
+	}
+}
+
+// Pi has no hooks: memory is one extension file, which runs the binary by its
+// path — written as a JavaScript string — and is removed again. A memory.ts of
+// the person's own is never touched.
+func TestPiExtensionIsOneFileOfOurs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "extensions", "memory.ts")
+	for range 2 { // installing twice changes nothing more
+		if err := setPiExtension(path, `/a b/it's "q"\memory`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if !strings.HasPrefix(src, piMarker) || strings.Contains(src, "{{") {
+		t.Fatalf("not a finished extension of ours:\n%s", src)
+	}
+	if want := `const MEMORY = "/a b/it's \"q\"\\memory";`; !strings.Contains(src, want) {
+		t.Fatalf("path not set as a JavaScript string, want %s:\n%s", want, src)
+	}
+	if err := setPiExtension(path, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("still there after uninstall: %v", err)
+	}
+	if err := setPiExtension(path, ""); err != nil { // nothing to remove is fine
+		t.Fatal(err)
+	}
+
+	own := "// my own memory.ts\n"
+	os.WriteFile(path, []byte(own), 0o644)
+	for _, bin := range []string{"/bin/memory", ""} {
+		if err := setPiExtension(path, bin); err == nil || !strings.Contains(err.Error(), "not memory's extension") {
+			t.Fatalf("bin %q: %v", bin, err)
+		}
+	}
+	if b, _ := os.ReadFile(path); string(b) != own {
+		t.Fatal("a file that is not ours was changed")
+	}
+}
+
+// Pi's skill and extension live under its agent directory, which
+// PI_CODING_AGENT_DIR moves; uninstall takes both out. (Install itself refuses
+// a test binary's path, so the files are put there by hand.)
+func TestPiLivesUnderItsAgentDir(t *testing.T) {
+	dir := t.TempDir()
+	env := func(k string) string {
+		if k == "PI_CODING_AGENT_DIR" {
+			return dir
+		}
+		return ""
+	}
+	tg, err := targetOf("pi", env)
+	if err != nil || tg.skills != filepath.Join(dir, "skills") || tg.hooks != filepath.Join(dir, "extensions", "memory.ts") {
+		t.Fatalf("%+v %v", tg, err)
+	}
+	if err := tg.setHooks("/bin/memory"); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(tg.skills, SkillName), 0o755)
+	os.WriteFile(filepath.Join(tg.skills, SkillName, "SKILL.md"), []byte("x"), 0o644)
+	if got := Installed(env); !slices.Contains(got, "pi") {
+		t.Fatalf("Installed: %v", got)
+	}
+	if _, err := Uninstall("pi", env); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"skills/memory", "extensions/memory.ts"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+			t.Fatalf("%s still there: %v", f, err)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 # memory — 本机的长期记忆
 
-给 AI Agent 用的长期记忆，存在这台电脑上。Claude Code、Codex、Antigravity 共用一份：
+给 AI Agent 用的长期记忆，存在这台电脑上。Claude Code、Codex、Antigravity、Pi 共用一份：
 一个 SQLite 文件、一个命令行 `memory`、一个教 Agent 怎么用的 skill、两个 Hook。
 写代码、做研究、写作、分析、管理都适用。
 
@@ -38,6 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 | Claude Code | `~/.claude/skills/memory/` | `~/.claude/settings.json` 的 `hooks` |
 | Codex | `$CODEX_HOME/skills/memory/` | `$CODEX_HOME/hooks.json`；装完在 Codex 里跑一次 `/hooks` 信任它们 |
 | Antigravity | `~/.gemini/config/skills/memory/` | `~/.gemini/config/hooks.json` 的 `memory` 项 |
+| Pi | `~/.pi/agent/skills/memory/` | 扩展 `~/.pi/agent/extensions/memory.ts`（Pi 没有 hook 配置，见下）；目录可用 `PI_CODING_AGENT_DIR` 改 |
 
 安装只动自己的条目，其余配置原样保留；第一次改某个配置文件前，原文件存为 `<文件>.memory-backup`。
 
@@ -162,6 +163,7 @@ memory --help | memory <命令> --help
 | Claude Code | 用户发消息时提醒先回顾上一轮；本轮值得记的内容形成时写，最终回复前再检查遗漏 | 没有要记的就直接答复，不为此运行命令；成功时不提记忆操作，用户明确询问记忆状态或记忆库不可用时如实说明 |
 | Codex | 用户发下一条消息时，提醒（`hooks.LastTurn`）随消息一起进上下文，Agent 先回顾上一轮再回应 | 记没记都一个字不提，直接回应用户；不多跑一轮 |
 | Antigravity | 一轮结束时拦住 Agent 一次，给它提醒（`hooks.TurnEnd`） | 记没记都直接结束，不输出文字 |
+| Pi | 每次运行开始前（`before_agent_start`），提醒随用户消息进上下文，与 Claude Code 同一段（`claudeTurn`） | 同 Claude Code |
 
 Claude Code 和 Codex 不在一轮结束时拦：被拦下的那一轮如果空着结束，Claude Code 会追加一句「请给出用户可见的回复」
 再跑一轮（实测，程序里有这段原文）。Claude Code 通过每条消息里的提醒，尽量在本轮写入并在回复前检查；下一条消息的上一轮
@@ -180,13 +182,20 @@ Claude Code 和 Codex 不在一轮结束时拦：被拦下的那一轮如果空�
 
 Hook 不碰数据库、不留状态，任何情况都以 0 退出，不让 Agent 失败。
 
-|  | Claude Code | Codex | Antigravity |
-| --- | --- | --- | --- |
-| 会话开始何时触发 | 启动、恢复、`/clear`、压缩后 | 同左，另有 fork | 只在新对话开始时一次 |
-| 会话开始的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` |
-| 回顾挂在 | `UserPromptSubmit` | `UserPromptSubmit` | `Stop` |
-| 回顾的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"decision":"continue","reason":"…"}`；不提醒时 `{"decision":"stop"}` |
-| 信任 | 不需要 | 新 Hook 要先在 `/hooks` 里信任 | 不需要 |
+|  | Claude Code | Codex | Antigravity | Pi |
+| --- | --- | --- | --- | --- |
+| 会话开始何时触发 | 启动、恢复、`/clear`、压缩后 | 同左，另有 fork | 只在新对话开始时一次 | 每次运行前都问一次（答案不变，提示词是系统提示的一节，不累积） |
+| 会话开始的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | 同 Claude Code，由扩展写进系统提示的 `<memory>` 节 |
+| 回顾挂在 | `UserPromptSubmit` | `UserPromptSubmit` | `Stop` | `UserPromptSubmit`（扩展在 `before_agent_start` 里调用） |
+| 回顾的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"decision":"continue","reason":"…"}`；不提醒时 `{"decision":"stop"}` | 同 Claude Code，由扩展作为一条不显示的 `memory` 自定义消息加入会话 |
+| 信任 | 不需要 | 新 Hook 要先在 `/hooks` 里信任 | 不需要 | 不需要（用户级扩展，不经项目信任） |
+
+**Pi** 没有命令 Hook，只有 TypeScript 扩展。`memory install pi` 写的 `memory.ts` 是一层很薄的转接：每次运行前
+用 `memory hook pi SessionStart|UserPromptSubmit` 问记忆该加什么（只传 `cwd`），把答案放进去；说不说、说什么
+（包括 `memory hooks off`、`MEMORY_HOOKS`、`MEMORY_REVIEW`）仍由 Go 这边决定，扩展自己什么也不判断，命令跑不了或
+没有输出就什么都不加，不会让 Pi 的一次运行失败。文件第一行有标记，不是它写的 `memory.ts`（用户自己的同名扩展）
+安装和卸载都不会动，而是报错。只在 `before_agent_start` 由用户消息触发时加回顾；扩展自己发起的运行只带系统提示那一节。
+Pi 本身没有计划模式，扩展也分辨不出别的扩展拉起的子代理，所以不做 Claude Code、Codex 那两种回避。
 
 格式核对自 Codex 0.170 程序内嵌的 Hook JSON Schema 和 Antigravity（`agy` 1.5.12）内嵌的 Hook 文档。
 
@@ -220,7 +229,7 @@ MEMORY_HOOKS=off claude -p "…"   # 只管这一次启动
 ```sh
 make build                      # 编到 bin/memory
 make test                       # go vet + go test
-make install                    # 从源码装：编到 ~/.local/bin/memory，给三家装好 skill 和 Hook（版本是 dev，之后会被最新发布版自动替换）
+make install                    # 从源码装：编到 ~/.local/bin/memory，给四家装好 skill 和 Hook（版本是 dev，之后会被最新发布版自动替换）
 make dist VERSION=v0.3.0        # 交叉编译 dist/memory-<系统>-<架构> 和 SHA256SUMS，版本号编进程序
 ```
 
