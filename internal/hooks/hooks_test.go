@@ -188,19 +188,21 @@ func TestTheNextMessageBringsTheReviewOfTheLastTurn(t *testing.T) {
 	}
 }
 
-// Pi's extension asks at each run, sending nothing but the cwd. It gets the
-// same current-turn reminder Claude Code does: the review rides along with the
-// message there too.
-func TestPiGetsTheCurrentTurnReminderWithItsCwd(t *testing.T) {
-	out, errw := call("pi", "UserPromptSubmit", `{"cwd":"/work/x"}`)
-	if errw != "" || added(t, "UserPromptSubmit", out) != claudeTurn {
-		t.Fatalf("%q %q", out, errw)
-	}
-	// Switched off for the directory (memory hooks off), neither moment speaks.
-	env := map[string]string{"MEMORY_HOOKS": "off"}
-	for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
-		if out, errw := callWith(env, "pi", event, `{"cwd":"/work/x"}`); out != "" || errw != "" {
-			t.Fatalf("%s while off: %q %q", event, out, errw)
+// The extensions of Pi and OpenCode ask at each message, sending nothing but
+// the cwd. They get the same current-turn reminder Claude Code does: the review
+// rides along with the message there too.
+func TestPiAndOpencodeGetTheCurrentTurnReminderWithTheirCwd(t *testing.T) {
+	for _, agent := range []string{"pi", "opencode"} {
+		out, errw := call(agent, "UserPromptSubmit", `{"cwd":"/work/x"}`)
+		if errw != "" || added(t, "UserPromptSubmit", out) != claudeTurn {
+			t.Fatalf("%s: %q %q", agent, out, errw)
+		}
+		// Switched off for the directory (memory hooks off), neither moment speaks.
+		env := map[string]string{"MEMORY_HOOKS": "off"}
+		for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+			if out, errw := callWith(env, agent, event, `{"cwd":"/work/x"}`); out != "" || errw != "" {
+				t.Fatalf("%s %s while off: %q %q", agent, event, out, errw)
+			}
 		}
 	}
 }
@@ -303,6 +305,7 @@ func TestNothingElseIsAnswered(t *testing.T) {
 		"codex":       {"Stop", "PostToolUse", "Nope"},
 		"antigravity": {"UserPromptSubmit", "PreInvocation", "PostToolUse", "Nope"},
 		"pi":          {"Stop", "before_agent_start", "PostToolUse", "Nope"},
+		"opencode":    {"Stop", "chat.message", "PostToolUse", "Nope"},
 	} {
 		for _, event := range events {
 			out, errw := call(agent, event, `{"prompt":"记住：发版只走 release 分支","lastUserInput":"记住：用 pnpm"}`)

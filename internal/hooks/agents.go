@@ -10,7 +10,7 @@ import (
 )
 
 // Agents is every agent the hook speaks to.
-var Agents = []string{"claude", "codex", "antigravity", "pi"}
+var Agents = []string{"claude", "codex", "antigravity", "pi", "opencode"}
 
 // The moments the hook answers, by each agent's name for them.
 const (
@@ -27,11 +27,12 @@ var Events = map[string][]string{
 	"codex":       {sessionStartEvent, promptEvent},
 	"antigravity": {sessionStartEvent, stopEvent},
 	"pi":          {sessionStartEvent, promptEvent},
+	"opencode":    {sessionStartEvent, promptEvent},
 }
 
 // payload is what of a hook's input the hook reads. Claude Code and Codex
-// write snake_case, Antigravity camelCase; Pi's extension (agents/pi) sends
-// just the cwd.
+// write snake_case, Antigravity camelCase; the extensions of Pi and OpenCode
+// (agents/) send just the cwd.
 type payload struct {
 	Cwd               string `json:"cwd"`
 	PermissionMode    string `json:"permission_mode"`
@@ -112,7 +113,7 @@ func lastTurn(agent string, p payload, getenv func(string) string) any {
 		return nil
 	}
 	text := LastTurn
-	if agent == "claude" || agent == "pi" {
+	if agent == "claude" || agent == "pi" || agent == "opencode" {
 		text = claudeTurn
 	}
 	return context(promptEvent, text)
@@ -136,8 +137,8 @@ func turnEnd(p payload, readable bool, getenv func(string) string) any {
 	return map[string]any{"decision": "continue", "reason": TurnEnd}
 }
 
-// context is a Claude Code / Codex answer that adds text to the context; Pi's
-// extension reads the same shape.
+// context is a Claude Code / Codex answer that adds text to the context; the
+// extensions of Pi and OpenCode read the same shape.
 func context(event, text string) any {
 	return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": event, "additionalContext": text}}
 }

@@ -14,3 +14,9 @@ var Skill string
 //
 //go:embed agents/pi/memory.ts
 var PiExtension string
+
+// OpencodeExtension is what OpenCode runs in place of hooks, which it has none
+// of; it asks `memory hook opencode` what to add. {{MEMORY_JS}} as in [PiExtension].
+//
+//go:embed agents/opencode/memory.ts
+var OpencodeExtension string

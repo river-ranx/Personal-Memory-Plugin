@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"memory"
 )
 
 func TestNestedHooksKeepOthersAndReplaceOnlyOurs(t *testing.T) {
@@ -87,46 +89,60 @@ func TestAntigravityHookIsOneNamedEntry(t *testing.T) {
 	}
 }
 
-// Pi has no hooks: memory is one extension file, which runs the binary by its
-// path — written as a JavaScript string — and is removed again. A memory.ts of
-// the person's own is never touched.
-func TestPiExtensionIsOneFileOfOurs(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "extensions", "memory.ts")
-	for range 2 { // installing twice changes nothing more
-		if err := setPiExtension(path, `/a b/it's "q"\memory`); err != nil {
+// Pi and OpenCode have no hooks: memory is one extension file, which runs the
+// binary by its path — written as a JavaScript string — and is removed again. A
+// memory.ts of the person's own is never touched, nor is the other agent's.
+func TestExtensionIsOneFileOfOurs(t *testing.T) {
+	for agent, src := range map[string]string{"pi": memory.PiExtension, "opencode": memory.OpencodeExtension} {
+		path := filepath.Join(t.TempDir(), "memory.ts")
+		for range 2 { // installing twice changes nothing more
+			if err := setExtension(path, agent, src, `/a b/it's "q"\memory`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(b)
-	if !strings.HasPrefix(src, piMarker) || strings.Contains(src, "{{") {
-		t.Fatalf("not a finished extension of ours:\n%s", src)
-	}
-	if want := `const MEMORY = "/a b/it's \"q\"\\memory";`; !strings.Contains(src, want) {
-		t.Fatalf("path not set as a JavaScript string, want %s:\n%s", want, src)
-	}
-	if err := setPiExtension(path, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("still there after uninstall: %v", err)
-	}
-	if err := setPiExtension(path, ""); err != nil { // nothing to remove is fine
-		t.Fatal(err)
-	}
-
-	own := "// my own memory.ts\n"
-	os.WriteFile(path, []byte(own), 0o644)
-	for _, bin := range []string{"/bin/memory", ""} {
-		if err := setPiExtension(path, bin); err == nil || !strings.Contains(err.Error(), "not memory's extension") {
-			t.Fatalf("bin %q: %v", bin, err)
+		got := string(b)
+		if !strings.HasPrefix(got, extensionMarker(agent)) || strings.Contains(got, "{{") {
+			t.Fatalf("%s: not a finished extension of ours:\n%s", agent, got)
 		}
-	}
-	if b, _ := os.ReadFile(path); string(b) != own {
-		t.Fatal("a file that is not ours was changed")
+		if want := `const MEMORY = "/a b/it's \"q\"\\memory";`; !strings.Contains(got, want) {
+			t.Fatalf("%s: path not set as a JavaScript string, want %s:\n%s", agent, want, got)
+		}
+		if !strings.Contains(got, `"hook", "`+agent+`"`) {
+			t.Fatalf("%s: the extension does not ask `memory hook %s`", agent, agent)
+		}
+		if err := setExtension(path, agent, src, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s: still there after uninstall: %v", agent, err)
+		}
+		if err := setExtension(path, agent, src, ""); err != nil { // nothing to remove is fine
+			t.Fatal(err)
+		}
+
+		own := "// my own memory.ts\n"
+		os.WriteFile(path, []byte(own), 0o644)
+		for _, bin := range []string{"/bin/memory", ""} {
+			if err := setExtension(path, agent, src, bin); err == nil || !strings.Contains(err.Error(), "not memory's extension") {
+				t.Fatalf("%s, bin %q: %v", agent, bin, err)
+			}
+		}
+		if b, _ := os.ReadFile(path); string(b) != own {
+			t.Fatalf("%s: a file that is not ours was changed", agent)
+		}
+		// The other agent's extension is a file of someone else's too.
+		other := "pi"
+		if agent == "pi" {
+			other = "opencode"
+		}
+		os.WriteFile(path, []byte(extensionMarker(other)+"\n"), 0o644)
+		if err := setExtension(path, agent, src, "/bin/memory"); err == nil {
+			t.Fatalf("%s overwrote %s's extension", agent, other)
+		}
 	}
 }
 
@@ -157,6 +173,44 @@ func TestPiLivesUnderItsAgentDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range []string{"skills/memory", "extensions/memory.ts"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+			t.Fatalf("%s still there: %v", f, err)
+		}
+	}
+}
+
+// OpenCode's skill and plugin live under its config directory, which
+// OPENCODE_CONFIG_DIR moves, else XDG_CONFIG_HOME/opencode, else ~/.config/opencode.
+func TestOpencodeLivesUnderItsConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	envOf := func(vars map[string]string) func(string) string { return func(k string) string { return vars[k] } }
+
+	env := envOf(map[string]string{"OPENCODE_CONFIG_DIR": dir, "XDG_CONFIG_HOME": "/elsewhere"})
+	tg, err := targetOf("opencode", env)
+	if err != nil || tg.skills != filepath.Join(dir, "skills") || tg.hooks != filepath.Join(dir, "plugins", "memory.ts") {
+		t.Fatalf("%+v %v", tg, err)
+	}
+	if tg, _ := targetOf("opencode", envOf(map[string]string{"XDG_CONFIG_HOME": dir})); tg.hooks != filepath.Join(dir, "opencode", "plugins", "memory.ts") {
+		t.Fatalf("XDG_CONFIG_HOME: %+v", tg)
+	}
+	home, _ := os.UserHomeDir()
+	if tg, _ := targetOf("opencode", envOf(nil)); tg.hooks != filepath.Join(home, ".config", "opencode", "plugins", "memory.ts") {
+		t.Fatalf("default: %+v", tg)
+	}
+
+	tg, _ = targetOf("opencode", env)
+	if err := tg.setHooks("/bin/memory"); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(tg.skills, SkillName), 0o755)
+	os.WriteFile(filepath.Join(tg.skills, SkillName, "SKILL.md"), []byte("x"), 0o644)
+	if got := Installed(env); !slices.Contains(got, "opencode") {
+		t.Fatalf("Installed: %v", got)
+	}
+	if _, err := Uninstall("opencode", env); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"skills/memory", "plugins/memory.ts"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 			t.Fatalf("%s still there: %v", f, err)
 		}

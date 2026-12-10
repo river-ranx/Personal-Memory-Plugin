@@ -9,7 +9,7 @@ description: >
 
 # memory — 你的长期记忆
 
-这台电脑上有一份记忆（`~/.memory/memory.db`），Claude Code、Codex、Antigravity、Pi 共用：你记下的，
+这台电脑上有一份记忆（`~/.memory/memory.db`），Claude Code、Codex、Antigravity、Pi、OpenCode 共用：你记下的，
 下一个会话里的你、别的 agent 都查得到。**查不查、记什么，都由你判断**——没有程序替你决定。
 每一轮都会有一条 `[Memory]` 提醒你回顾；它只是提醒，该不该记、确认哪条，仍然由你判断。记和确认都悄悄做，不管做没做，回复里都别提；只有答复用到了查到的记忆时，才说明依据的是哪条。
 

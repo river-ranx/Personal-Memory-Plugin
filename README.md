@@ -1,6 +1,6 @@
 # memory — 本机的长期记忆
 
-给 AI Agent 用的长期记忆，存在这台电脑上。Claude Code、Codex、Antigravity、Pi 共用一份：
+给 AI Agent 用的长期记忆，存在这台电脑上。Claude Code、Codex、Antigravity、Pi、OpenCode 共用一份：
 一个 SQLite 文件、一个命令行 `memory`、一个教 Agent 怎么用的 skill、两个 Hook。
 写代码、做研究、写作、分析、管理都适用。
 
@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 `~/.memory/update-check`。`MEMORY_AUTO_UPDATE=off` 关掉自动检查；`memory update` 立即手动升级（并迁移数据库）；`memory migrate` 只迁移数据库；`memory version`
 看当前版本。从源码编译的版本（`dev`）视为比任何发布版都旧，同样会被最新发布版替换；在源码上改东西时设 `MEMORY_AUTO_UPDATE=off`，否则一天内就被覆盖。
 
-卸载：`memory uninstall claude codex antigravity && rm ~/.local/bin/memory`（记忆库不删，要删就删 `~/.memory`）。
+卸载：`memory uninstall claude codex antigravity pi opencode && rm ~/.local/bin/memory`（记忆库不删，要删就删 `~/.memory`）。
 
 | Agent | Skill | Hook 配置 |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 | Codex | `$CODEX_HOME/skills/memory/` | `$CODEX_HOME/hooks.json`；装完在 Codex 里跑一次 `/hooks` 信任它们 |
 | Antigravity | `~/.gemini/config/skills/memory/` | `~/.gemini/config/hooks.json` 的 `memory` 项 |
 | Pi | `~/.pi/agent/skills/memory/` | 扩展 `~/.pi/agent/extensions/memory.ts`（Pi 没有 hook 配置，见下）；目录可用 `PI_CODING_AGENT_DIR` 改 |
+| OpenCode | `~/.config/opencode/skills/memory/` | 插件 `~/.config/opencode/plugins/memory.ts`（OpenCode 没有 hook 配置，见下）；目录可用 `OPENCODE_CONFIG_DIR` 改，否则跟 `XDG_CONFIG_HOME` |
 
 安装只动自己的条目，其余配置原样保留；第一次改某个配置文件前，原文件存为 `<文件>.memory-backup`。
 
@@ -164,6 +165,7 @@ memory --help | memory <命令> --help
 | Codex | 用户发下一条消息时，提醒（`hooks.LastTurn`）随消息一起进上下文，Agent 先回顾上一轮再回应 | 记没记都一个字不提，直接回应用户；不多跑一轮 |
 | Antigravity | 一轮结束时拦住 Agent 一次，给它提醒（`hooks.TurnEnd`） | 记没记都直接结束，不输出文字 |
 | Pi | 每次运行开始前（`before_agent_start`），提醒随用户消息进上下文，与 Claude Code 同一段（`claudeTurn`） | 同 Claude Code |
+| OpenCode | 用户发消息时（`prompt` 钩子）取回顾，本轮每次调模型（`context` 钩子）都放进系统提示，与 Claude Code 同一段（`claudeTurn`） | 同 Claude Code |
 
 Claude Code 和 Codex 不在一轮结束时拦：被拦下的那一轮如果空着结束，Claude Code 会追加一句「请给出用户可见的回复」
 再跑一轮（实测，程序里有这段原文）。Claude Code 通过每条消息里的提醒，尽量在本轮写入并在回复前检查；下一条消息的上一轮
@@ -182,13 +184,13 @@ Claude Code 和 Codex 不在一轮结束时拦：被拦下的那一轮如果空�
 
 Hook 不碰数据库、不留状态，任何情况都以 0 退出，不让 Agent 失败。
 
-|  | Claude Code | Codex | Antigravity | Pi |
-| --- | --- | --- | --- | --- |
-| 会话开始何时触发 | 启动、恢复、`/clear`、压缩后 | 同左，另有 fork | 只在新对话开始时一次 | 每次运行前都问一次（答案不变，提示词是系统提示的一节，不累积） |
-| 会话开始的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | 同 Claude Code，由扩展写进系统提示的 `<memory>` 节 |
-| 回顾挂在 | `UserPromptSubmit` | `UserPromptSubmit` | `Stop` | `UserPromptSubmit`（扩展在 `before_agent_start` 里调用） |
-| 回顾的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"decision":"continue","reason":"…"}`；不提醒时 `{"decision":"stop"}` | 同 Claude Code，由扩展作为一条不显示的 `memory` 自定义消息加入会话 |
-| 信任 | 不需要 | 新 Hook 要先在 `/hooks` 里信任 | 不需要 | 不需要（用户级扩展，不经项目信任） |
+|  | Claude Code | Codex | Antigravity | Pi | OpenCode |
+| --- | --- | --- | --- | --- | --- |
+| 会话开始何时触发 | 启动、恢复、`/clear`、压缩后 | 同左，另有 fork | 只在新对话开始时一次 | 每次运行前都问一次（答案不变，提示词是系统提示的一节，不累积） | 每个会话第一次调模型时问一次，之后每次调模型都放进系统提示（只作用于那次请求，不写进历史） |
+| 会话开始的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | 同 Claude Code，由扩展写进系统提示的 `<memory>` 节 | 同 Claude Code，由插件追加到系统提示 |
+| 回顾挂在 | `UserPromptSubmit` | `UserPromptSubmit` | `Stop` | `UserPromptSubmit`（扩展在 `before_agent_start` 里调用） | `UserPromptSubmit`（插件在 `prompt` 钩子里调用，结果留给这一轮的每次 `context`） |
+| 回顾的输出 | `hookSpecificOutput.additionalContext` | 同左 | `{"decision":"continue","reason":"…"}`；不提醒时 `{"decision":"stop"}` | 同 Claude Code，由扩展作为一条不显示的 `memory` 自定义消息加入会话 | 同 Claude Code，由插件追加到系统提示，不进会话历史 |
+| 信任 | 不需要 | 新 Hook 要先在 `/hooks` 里信任 | 不需要 | 不需要（用户级扩展，不经项目信任） | 不需要（用户级插件） |
 
 **Pi** 没有命令 Hook，只有 TypeScript 扩展。`memory install pi` 写的 `memory.ts` 是一层很薄的转接：每次运行前
 用 `memory hook pi SessionStart|UserPromptSubmit` 问记忆该加什么（只传 `cwd`），把答案放进去；说不说、说什么
@@ -196,6 +198,14 @@ Hook 不碰数据库、不留状态，任何情况都以 0 退出，不让 Agent
 没有输出就什么都不加，不会让 Pi 的一次运行失败。文件第一行有标记，不是它写的 `memory.ts`（用户自己的同名扩展）
 安装和卸载都不会动，而是报错。只在 `before_agent_start` 由用户消息触发时加回顾；扩展自己发起的运行只带系统提示那一节。
 Pi 本身没有计划模式，扩展也分辨不出别的扩展拉起的子代理，所以不做 Claude Code、Codex 那两种回避。
+
+**OpenCode**（2.x，实测 2.4.6）同样没有命令 Hook，`memory install opencode` 写 `plugins/memory.ts`，结构和 Pi 的一样薄：
+`prompt` 钩子在用户消息进入会话时用 `memory hook opencode UserPromptSubmit` 取回顾，`context` 钩子在每次调模型前把它和
+`SessionStart` 的提示词追加进 `system`（按 `sessionID` 区分会话，提示词每个会话问一次，回顾每条用户消息问一次；一轮里工具
+结果回来后的每次调模型都带着回顾，这样本轮最后写记忆时还看得到）。追加只作用于那次请求，不进历史，也不影响压缩和标题请求。
+子代理会话是否经过 `prompt` 钩子（从而带回顾）没有实测。第一行标记、不动别人的 `memory.ts`（包括 Pi 的那份）与 Pi 相同。
+OpenCode 1.x 的插件接口不同，本插件不支持；2.x 的文档（opencode.ai/docs/build/plugins/server）里 `ctx.session.hook`
+是这两个钩子的出处。
 
 格式核对自 Codex 0.170 程序内嵌的 Hook JSON Schema 和 Antigravity（`agy` 1.5.12）内嵌的 Hook 文档。
 
