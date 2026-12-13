@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // addSource upgrades a database from before memories said where they came
@@ -61,6 +63,107 @@ func addEventProject(db *sql.DB) error {
 	}
 	if _, err := tx.Exec(`ALTER TABLE memory_events ADD COLUMN project TEXT`); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// addCommandLogColumns upgrades the command log from the first version that
+// only knew command, project, query, ids and ok. Old rows keep zero/empty
+// diagnostics rather than a guessed outcome.
+func addCommandLogColumns(db *sql.DB) error {
+	columns := []struct{ name, definition string }{
+		{"agent", "TEXT NOT NULL DEFAULT ''"},
+		{"session_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"workspace_root", "TEXT"},
+		{"scope", "TEXT NOT NULL DEFAULT ''"},
+		{"limit_n", "INTEGER NOT NULL DEFAULT 0"},
+		{"kind", "TEXT NOT NULL DEFAULT ''"},
+		{"matched", "INTEGER NOT NULL DEFAULT 0"},
+		{"relevant", "INTEGER NOT NULL DEFAULT 0"},
+		{"outcome", "TEXT NOT NULL DEFAULT ''"},
+		{"error_code", "TEXT NOT NULL DEFAULT ''"},
+		{"elapsed_ms", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	missing := false
+	for _, column := range columns {
+		has, err := hasColumnIn(db, "command_log", column.name)
+		if err != nil {
+			return err
+		}
+		missing = missing || !has
+	}
+	if !missing {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, column := range columns {
+		has, err := hasColumnIn(tx, "command_log", column.name)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE command_log ADD COLUMN " + column.name + " " + column.definition); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// repairSupersededKeywords restores identifier-like aliases that an earlier
+// supersede dropped when the new memory supplied a non-empty keyword list. Only
+// literals such as GATE_API_KEY, paths or error codes qualify; natural-language
+// aliases are left to the current memory so stale wording does not spread.
+func repairSupersededKeywords(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	type replacement struct {
+		id                       int64
+		oldKeywords, newKeywords string
+	}
+	rows, err := tx.Query(`SELECT new.id, old.keywords, new.keywords
+                              FROM memories new
+                              JOIN memories old ON old.id = new.supersedes
+                             WHERE new.state = 'active'`)
+	if err != nil {
+		return err
+	}
+	var changes []replacement
+	for rows.Next() {
+		var r replacement
+		if err := rows.Scan(&r.id, &r.oldKeywords, &r.newKeywords); err != nil {
+			rows.Close()
+			return err
+		}
+		var inherited []string
+		for _, keyword := range strings.Fields(r.oldKeywords) {
+			if looksLikeIdentifier(keyword) {
+				inherited = append(inherited, keyword)
+			}
+		}
+		merged, _ := CleanKeywords(mergeKeywords(strings.Fields(r.newKeywords), inherited))
+		current, _ := CleanKeywords(strings.Fields(r.newKeywords))
+		if !slices.Equal(merged, current) {
+			r.newKeywords = strings.Join(merged, " ")
+			changes = append(changes, r)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, change := range changes {
+		if _, err := tx.Exec(`UPDATE memories SET keywords = ?1 WHERE id = ?2`, change.newKeywords, change.id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

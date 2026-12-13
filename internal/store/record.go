@@ -124,9 +124,10 @@ func (d Draft) inherit(old Record) Draft {
 	if d.Kind == "" {
 		d.Kind = old.Kind
 	}
-	if len(cleanKeywords(d.Keywords)) == 0 {
-		d.Keywords = old.Keywords
-	}
+	// New aliases are kept first, then the old ones that still add a way to
+	// find the memory. A rewording must not silently lose an exact identifier
+	// such as GATE_API_KEY just because the new text names other words.
+	d.Keywords = mergeKeywords(d.Keywords, old.Keywords)
 	// A memory rewritten from elsewhere keeps the project it belonged to: the
 	// working directory a command happens to run in says nothing about where
 	// the memory applies.
@@ -167,6 +168,16 @@ func (d Draft) normalize() (Draft, error) {
 func cleanKeywords(keywords []string) []string {
 	kept, _ := CleanKeywords(keywords)
 	return kept
+}
+
+func mergeKeywords(primary, inherited []string) []string {
+	out := append([]string{}, primary...)
+	for _, k := range inherited {
+		if !slices.ContainsFunc(out, func(existing string) bool { return strings.EqualFold(existing, k) }) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // CleanKeywords splits keywords into the words a memory keeps — once each,

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -172,5 +174,75 @@ func TestAVersion4DatabaseGetsTheEventProject(t *testing.T) {
 			t.Fatalf("%v %+v", err, hits)
 		}
 		s.Close()
+	}
+}
+
+func TestVersion5CommandLogGetsDiagnosticColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE command_log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, command TEXT NOT NULL,
+		 project TEXT, query TEXT, ids TEXT NOT NULL DEFAULT '[]', ok INTEGER NOT NULL)`,
+		`INSERT INTO command_log (at, command, project, query, ids, ok) VALUES (1, 'search', '/work', 'old', '[]', 1)`,
+		`PRAGMA user_version = 5`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('command_log') WHERE name IN ('agent','matched','relevant','outcome')`).Scan(&n); err != nil || n != 4 {
+		t.Fatalf("diagnostic columns: %d, %v", n, err)
+	}
+	var agent, outcome string
+	if err := s.db.QueryRow(`SELECT agent, outcome FROM command_log WHERE command='search'`).Scan(&agent, &outcome); err != nil {
+		t.Fatal(err)
+	}
+	if agent != "" || outcome != "" {
+		t.Fatalf("old row guessed diagnostics: agent=%q outcome=%q", agent, outcome)
+	}
+}
+
+func TestVersion5RepairsDroppedIdentifierKeywords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := write(t, s, Draft{Content: "gate provider 读 GATE_API_KEY", Kind: KindFact,
+		Keywords: []string{"GATE_API_KEY", "provider"}})
+	fresh := write(t, s, Draft{Content: "gate provider 改用 bearer token", Keywords: []string{"provider", "token"},
+		Supersedes: &old.ID})
+	if _, err := s.db.Exec(`UPDATE memories SET keywords = 'provider token' WHERE id = ?1`, fresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 5`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := load(s.db, fresh.ID)
+	if err != nil || !slices.Contains(got.Keywords, "GATE_API_KEY") {
+		t.Fatalf("repaired keywords %v, %v", got.Keywords, err)
+	}
+	hits, err := s.Search("GATE_API_KEY", nil, 5)
+	if err != nil || len(hits) == 0 || hits[0].ID != fresh.ID {
+		t.Fatalf("search after repair: %v %v", ids(hits), err)
 	}
 }

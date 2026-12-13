@@ -192,7 +192,7 @@ func TestConfidenceFollowsConfirmations(t *testing.T) {
 	}
 }
 
-// Decay runs from the last use: a memory found again does not fade.
+// Decay runs from the last use: being found again is exposure, not use.
 func TestDecayRunsFromTheLastUse(t *testing.T) {
 	s := open(t)
 	r := write(t, s, Draft{Content: "发版前先跑 make check", Kind: KindRule})
@@ -203,12 +203,18 @@ func TestDecayRunsFromTheLastUse(t *testing.T) {
 	if _, err := s.Search("发版", nil, 5); err != nil {
 		t.Fatal(err)
 	}
+	if got, _ := s.Entry(r.ID); got.Decay > 0.31 {
+		t.Fatalf("a search kept it fresh: %v", got.Decay)
+	}
+	if _, err := s.Confirm([]int64{r.ID}, OutcomeUsed, ""); err != nil {
+		t.Fatal(err)
+	}
 	if got, _ := s.Entry(r.ID); got.Decay != 1 {
 		t.Fatalf("just used keeps %v", got.Decay)
 	}
 }
 
-func TestPruneDropsOldHitsButKeepsTheLastUse(t *testing.T) {
+func TestPruneDropsOldHitsWithoutKeepingThemAsUse(t *testing.T) {
 	s := open(t)
 	r := write(t, s, Draft{Content: "发版前先跑 make check", Kind: KindRule})
 	s.Search("发版", nil, 5)
@@ -218,11 +224,11 @@ func TestPruneDropsOldHitsButKeepsTheLastUse(t *testing.T) {
 	if err := s.Prune(); err != nil {
 		t.Fatal(err)
 	}
-	if n := countRows(t, s, "SELECT COUNT(*) FROM memory_events WHERE kind = 'hit'"); n != 1 {
+	if n := countRows(t, s, "SELECT COUNT(*) FROM memory_events WHERE kind = 'hit'"); n != 0 {
 		t.Fatalf("%d hits kept", n)
 	}
-	if got, _ := s.Entry(r.ID); got.LastUsed == nil {
-		t.Fatal("the last use was pruned")
+	if got, _ := s.Entry(r.ID); got.LastReturned != nil || got.LastUsed != nil {
+		t.Fatalf("hits were kept as use: %+v", got.Counts)
 	}
 }
 
@@ -234,10 +240,10 @@ func ids(hits []Hit) []string {
 	return out
 }
 
-// A search is a read: a memory it returns is noted once a day, which keeps it
-// from fading, and is never counted as used — a memory that keeps matching
-// must not climb the ranking for matching. Only a confirm is a use.
-func TestASearchKeepsAMemoryFromFadingButIsNotAUse(t *testing.T) {
+// A search is a read: a memory it returns is noted once a day for exposure,
+// and is never counted as used or used to keep its decay alive. Only a confirm
+// is a use.
+func TestASearchNotesExposureButIsNotAUse(t *testing.T) {
 	s := open(t)
 	r := write(t, s, Draft{Content: "发版前先跑 make check", Kind: KindRule})
 	for range 5 {
@@ -251,8 +257,8 @@ func TestASearchKeepsAMemoryFromFadingButIsNotAUse(t *testing.T) {
 		t.Fatalf("6 searches over 2 days noted %d times", n)
 	}
 	got, _ := s.Entry(r.ID)
-	if got.Uses != 0 || got.LastUsed == nil || *got.LastUsed != 1_800_000_000+86400+1 {
-		t.Fatalf("uses %d, last seen %v", got.Uses, got.LastUsed)
+	if got.Uses != 0 || got.LastUsed != nil || got.LastReturned == nil || *got.LastReturned != 1_800_000_000+86400+1 {
+		t.Fatalf("uses %d, last used %v, last returned %v", got.Uses, got.LastUsed, got.LastReturned)
 	}
 	if _, err := s.Confirm([]int64{r.ID}, OutcomeUsed, ""); err != nil {
 		t.Fatal(err)

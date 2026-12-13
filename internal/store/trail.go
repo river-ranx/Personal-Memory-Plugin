@@ -28,6 +28,23 @@ type CommandRun struct {
 	// OK is whether the command did what it was asked. A refusal, a repeat, a
 	// misuse and an error are not.
 	OK bool
+	// Agent is the client that ran the command when the environment names it.
+	Agent string
+	// SessionHash is a short digest of the client session, never the raw id.
+	SessionHash string
+	// WorkspaceRoot is the nearest repository root, for analytics only; Project
+	// remains the working directory that affects ranking.
+	WorkspaceRoot string
+	// Scope, Limit and Kind are the search controls used, when applicable.
+	Scope string
+	Limit int
+	Kind  string
+	// Matched and Relevant are the raw and strong-match counts of a search.
+	Matched, Relevant int
+	// Outcome and ErrorCode are stable, low-cardinality diagnostics.
+	Outcome, ErrorCode string
+	// ElapsedMS is the command's wall-clock duration.
+	ElapsedMS int64
 }
 
 // touch notes ids as what the command now running was about: the ids it was
@@ -62,8 +79,12 @@ func (s *Store) LogCommand(run CommandRun) error {
 	if run.OK {
 		ok = 1
 	}
-	_, err = s.db.Exec(`INSERT INTO command_log (at, command, project, query, ids, ok)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
-		clampI64(s.now()), run.Command, run.Project, nullIfEmpty(run.Query), string(encoded), ok)
+	_, err = s.db.Exec(`INSERT INTO command_log
+		(at, command, project, query, ids, ok, agent, session_hash, workspace_root,
+		 scope, limit_n, kind, matched, relevant, outcome, error_code, elapsed_ms)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)`,
+		clampI64(s.now()), run.Command, run.Project, nullIfEmpty(run.Query), string(encoded), ok,
+		run.Agent, run.SessionHash, nullIfEmpty(run.WorkspaceRoot), run.Scope, run.Limit,
+		run.Kind, run.Matched, run.Relevant, run.Outcome, run.ErrorCode, run.ElapsedMS)
 	return err
 }

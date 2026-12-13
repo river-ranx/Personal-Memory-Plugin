@@ -30,11 +30,11 @@ type spec struct {
 
 // everyCommand are the flags every command takes.
 var everyCommand = []flagSpec{
-	{"project", "DIR", "the working directory the memory belongs to (default: the current directory; its parent and subdirectories are the same project); it only affects ranking, and in `list` it filters (a global memory is kept)"},
+	{"project", "DIR", "the working directory the memory belongs to (default: the current directory; its parent and subdirectories are the same project); it only affects ranking, and in `list`/`audit` it filters (a global memory is kept in list)"},
 	{"json", "", "print the answer as JSON"},
 }
 
-var commandOrder = []string{"search", "add", "edit", "confirm", "show", "list", "archive", "restore", "delete"}
+var commandOrder = []string{"search", "add", "edit", "confirm", "show", "list", "audit", "archive", "restore", "delete"}
 
 // usage is the command's usage line, made from its flags.
 func (sp spec) usage(name string) string {
@@ -164,20 +164,25 @@ var commands = map[string]spec{
 		},
 		help: `
 WHAT IT DOES
-  Cuts the words into terms and returns the memories that contain any of them,
-  best first. Chinese is cut into two-character windows (报销 is found inside
-  这次报销怎么走); English words count, and so do abbreviations such as ci, db, oa;
-  single letters and function words (to, is, the, with) do not.
+  Cuts the words into terms, retrieves candidates containing any of them, and
+  returns the ones worth reading, best first. Chinese is cut into two-character
+  windows (报销 is found inside 这次报销怎么走); English words count, and so do
+  abbreviations such as ci, db, oa; single letters and function words (to, is,
+  the, with) do not. A long query needs at least two of its concepts, and a
+  literal identifier such as GATE_API_KEY gets an exact-match pass before it is
+  split into words.
   Ranking: a match in a memory's keywords outweighs one in its text.
-  Memories from this project — this directory, one inside it or one containing
-  it — rank above other projects' (which are still returned). Memories
-  confirmed as used or verified often rank higher; contradicted ones, and ones
-  unused for months, rank lower.
+  Exact literal matches come first; memories from this project or global ones
+  come next; other projects' memories fill remaining places. Memories confirmed
+  as used or verified often rank higher; contradicted ones, and ones unused for
+  months, rank lower. A use reported in another project does not make a
+  project-specific memory rank up here.
   Not returned: archived memories, and memories a newer one replaced.
   Scope: search always looks through every memory, global ones included; there
   is no --global here (that flag is for writing).
-  Each memory returned is noted (once a day at most), which keeps it from
-  fading; it counts as used only when you say so with memory confirm.
+  Each memory returned is noted (once a day at most) for exposure only. It
+  counts as used, and keeps itself from fading, only when you say so with
+  memory confirm.
 
 OUTPUT
   At most --limit results, best first; each is a header line and then the text
@@ -186,8 +191,8 @@ OUTPUT
   line says how many and what to do ("12 relevant; showing 5. To see the rest:
   --limit up to 20, or --kind to narrow, or a more specific word."). Only
   results worth reading are counted: a word found in many memories does not
-  inflate it, and "30+" means at least that many. Nothing found prints "No memories match." and
-  what to try; a one-character Chinese word says why it cannot match.
+  inflate it, and "30+" means at least that many. No strong match prints what
+  to try; a one-character Chinese word says why it cannot match.
   Where the database cannot be written (a sandbox, a read-only mount) search
   still answers from it and says so on stderr: nothing is noted about the hits.
   A database that cannot be used at all is not "No memories match": it exits
@@ -200,6 +205,8 @@ OUTPUT
 TIPS
   - A few specific words beat a sentence.
   - One query may carry two topics; a memory matching either is found.
+  - Exact identifiers, paths and error codes are matched whole before their
+    parts are split; include a project name when a generic word is ambiguous.
   - Chinese is cut in two-character pieces, so a single character finds nothing.
   - Words the source itself already shows, such as a class name, an interface
     name or a specific value, are looked up in the source, not here. A topic
@@ -305,7 +312,8 @@ WHAT IS NOT WORTH STORING (not checked: your judgment)
 
 SUPERSEDING
   --supersedes N replaces memory #N with this one. Give only the new text: the
-  kind and keywords you leave out are carried over from #N. #N is not
+  kind is carried over, and new keywords are merged with the old ones unless
+  the old keyword is already present. #N is not
   returned by search while this memory is in use; delete or archive this one and
   #N is current again. #N must be in use itself (not archived or already replaced).
   The text must have changed: the same text is refused, since a different kind,
@@ -478,6 +486,30 @@ EXAMPLES
   memory list --all
   memory list --archived`,
 		run: command.list,
+	},
+	"audit": {
+		reads:   true,
+		summary: "summarize command-log recall quality",
+		flags: []flagSpec{
+			{"days", "N", "how many days to summarize (default 30)"},
+		},
+		help: `
+WHAT IT DOES
+  Reads the local command log and memory events without changing either.
+  Reports how often searches found strong matches, how much feedback was
+  recorded, how often the first result came from another project, and which
+  frequently returned memories have never been used or verified.
+
+OUTPUT
+  A compact text report by default. --json returns the same counters and the
+  top unused memories as data. Temporary test paths such as /tmp are excluded
+  unless --project explicitly selects one.
+
+EXAMPLE
+  memory audit --days 14
+  memory audit --project "$PWD" --json
+`,
+		run: command.audit,
 	},
 	"archive": {
 		summary: "stop a memory from being returned (memory restore undoes it)",

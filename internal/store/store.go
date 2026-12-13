@@ -136,6 +136,11 @@ func openReadOnly(path string) (*Store, error) {
 			last = err
 			continue
 		}
+		if err := db.QueryRow("SELECT COUNT(agent) FROM command_log").Scan(&n); err != nil {
+			db.Close()
+			last = err
+			continue
+		}
 		return &Store{db: db, now: now}, nil
 	}
 	return nil, last
@@ -157,7 +162,9 @@ func now() uint64 { return uint64(max(time.Now().Unix(), 0)) }
 // inference, an outside source); see [addSource].
 // 5: memory_events.project, where a use or a verification was reported from;
 // see [addEventProject].
-const schemaVersion = 5
+// 6: command_log diagnostics and the keyword repair that keeps literal aliases
+// from disappearing when a memory is superseded; see [addCommandLogColumns].
+const schemaVersion = 6
 
 // prepare brings a database to the current schema: creating what is missing
 // and upgrading what is old, and only when it is not already.
@@ -179,6 +186,14 @@ func prepare(db *sql.DB) error {
 	}
 	if err := addEventProject(db); err != nil {
 		return fmt.Errorf("could not upgrade the memory database: %w", err)
+	}
+	if err := addCommandLogColumns(db); err != nil {
+		return fmt.Errorf("could not upgrade the memory database: %w", err)
+	}
+	if version < 6 {
+		if err := repairSupersededKeywords(db); err != nil {
+			return fmt.Errorf("could not repair superseded keywords: %w", err)
+		}
 	}
 	if version < schemaVersion {
 		if err := reindex(db); err != nil {
@@ -288,15 +303,28 @@ CREATE INDEX IF NOT EXISTS memory_events_by_memory ON memory_events (memory_id, 
 -- ids the command was given or returned, never their text; query is only a
 -- search's words. A deleted memory's id stays here: ids are never reused.
 CREATE TABLE IF NOT EXISTS command_log (
-	id      INTEGER PRIMARY KEY,
-	at      INTEGER NOT NULL,
-	command TEXT NOT NULL,
-	project TEXT,
-	query   TEXT,
-	ids     TEXT NOT NULL DEFAULT '[]',
-	ok      INTEGER NOT NULL
+	id             INTEGER PRIMARY KEY,
+	at             INTEGER NOT NULL,
+	command        TEXT NOT NULL,
+	project        TEXT,
+	query          TEXT,
+	ids            TEXT NOT NULL DEFAULT '[]',
+	ok             INTEGER NOT NULL,
+	agent          TEXT NOT NULL DEFAULT '',
+	session_hash   TEXT NOT NULL DEFAULT '',
+	workspace_root TEXT,
+	scope          TEXT NOT NULL DEFAULT '',
+	limit_n        INTEGER NOT NULL DEFAULT 0,
+	kind           TEXT NOT NULL DEFAULT '',
+	matched        INTEGER NOT NULL DEFAULT 0,
+	relevant       INTEGER NOT NULL DEFAULT 0,
+	outcome        TEXT NOT NULL DEFAULT '',
+	error_code     TEXT NOT NULL DEFAULT '',
+	elapsed_ms     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS command_log_by_at ON command_log (at);
+CREATE INDEX IF NOT EXISTS command_log_by_command_at ON command_log (command, at);
+CREATE INDEX IF NOT EXISTS command_log_by_project_at ON command_log (project, at);
 ` + ftsSchema
 
 // ftsSchema is the full-text index.

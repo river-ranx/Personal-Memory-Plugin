@@ -50,7 +50,7 @@ memory search 报销 流程 OA [--limit N]
 memory add "<一句话>" --kind rule|decision|preference|practice|fact [--keywords a,b,c] [--supersedes ID] [--global]
 memory edit <id> [--kind K] [--keywords a,b,c | --add-keywords a,b,c] [--content TEXT] [--global | --set-project DIR]   # 原地改，id 不变
 memory confirm <id…> [--outcome used|verified|contradicted] [--note N]
-memory show <id> | list [--kind K] [--archived] [--limit N]
+memory show <id> | list [--kind K] [--archived] [--limit N] | audit [--days N]
 memory archive <id…> | restore <id…> | delete <id…>
 memory --help | memory <命令> --help
 ```
@@ -82,7 +82,7 @@ memory --help | memory <命令> --help
 - 正文和 `--kind` 必填（取代旧记忆时类型可省，沿用旧的）；一条最多 1000 字。类型以前默认 `fact`，
   结果 Agent 几乎从不写，用户偏好也被记成会过时的 `fact`，所以改成必须选。
 - 写错了（类型、关键词、错字）用 `memory edit <id>` 原地改，不换 id、不改写入时间、不换项目（要换项目用 `--set-project`，`--project` 不会搬动记忆）；内容变了才用
-  `--supersedes`。取代时旧记忆的项目、类型、关键词都会继承，不再被当前目录悄悄改掉。
+  `--supersedes`。取代时旧记忆的项目、类型会继承；新关键词与旧关键词合并，不再被当前目录悄悄改掉。
 - 关键词去重、最多 10 个，权重是正文的两倍。正文本来就逐词可搜，关键词只在补正文里没有的词（同义词、
   另一种语言的叫法、缩写）时有用；全在正文里的关键词照样存下，但答复会点出来。`edit --keywords` 是整个替换，
   事后发现该补一个词时用 `edit --add-keywords`：原有的保留、新的接在后面，超出上限的会点名。
@@ -96,7 +96,7 @@ memory --help | memory <命令> --help
 - 没有标题：正文就一句话、结果里整句显示，标题只会重复正文开头。早期的库打开时自动迁移：标题的词并入关键词，
   删掉该列并重建全文索引。
 - **重复**：和最接近的 5 条比词的 Jaccard 相似度，≥ 0.4 就不写，给出已有的那条和取代它的现成命令。
-- **取代**（`--supersedes ID`）：没写的类型、关键词继承旧的。只有新记忆记着它取代了谁；
+- **取代**（`--supersedes ID`）：没写的类型继承旧的，新关键词与旧关键词合并。只有新记忆记着它取代了谁；
   新的在用时旧的不返回，新的被归档或删除，旧的立刻重新可用。
 - **确认**（`confirm`）：同一条记忆、同一种结果，一天只算一次。自上次被反驳以来（不论隔多久）在三个不同的日子
   核对过，才标为 `verified`；被反驳一次就撤销，之后重新累计。
@@ -108,10 +108,11 @@ memory --help | memory <命令> --help
   单个字母和 `to`、`the` 这类虚词不算；中英文紧挨着写时在边界切开（`用CI跑` 里的 `ci`）。
 - 切词前先归一：全角转半角（`ＣＩ` = `ci`）、半角片假名转全角、平假名当片假名（`らーめん` = `ラーメン`）、
   组合形和分解形统一。简体和繁体不互转。
-- 打分：FTS5 的 bm25（关键词 2、正文 1），再乘同项目、使用次数、核对、反驳几个因子；
-  衰减从最近一次使用算起，90 天减半，最低三成。
+- 打分：FTS5 的 bm25（关键词 2、正文 1），精确标识符单独优先；同项目/global 先于其他项目，
+  再乘使用次数、核对、反驳几个因子；衰减从最近一次真实使用或核对算起，90 天减半，最低三成。
+- 四个以上概念的查询至少要命中两个概念；单词查询仍可用，但 `GATE_API_KEY` 这类标识符先走整串匹配。
 - 被取代的、已归档的不返回。活跃记忆 ≥ 30 条时，只靠一个无关词沾边的结果（弱于最佳的 10%）会被裁掉。
-- 「被搜到」只用来防止衰减（每条每天最多记一次），不算使用；使用次数只算 Agent 用 `confirm` 报告的。
+- 「被搜到」只作为曝光记录（每条每天最多记一次），不延长衰减，也不算使用；使用次数只算 Agent 用 `confirm` 报告的。
   所以一条记忆不会因为常被搜出来就自己越排越前。
 - 记「被搜到」是记账，失败（库只读、写锁被占过了等待时限）不影响答案：搜到的照常返回。
 - 库所在目录不可写时（沙箱、只读挂载），`search`/`list`/`show` 改用只读方式打开，仍然能查，stderr 说明这次什么都没记；
@@ -141,13 +142,14 @@ memory --help | memory <命令> --help
 - `memories`：记忆本身；`supersedes` 指向它取代的那条，写入后不再改；`source` 是内容的来源 `user | inferred | external`，
   为 NULL 表示没说过。`memory add/edit --source` 写它，头部只对 `inferred` 标出来（推断的不是用户的话），其余不算异常；
   `--json` 有就带上。改写（`--supersedes`）不继承旧的 `source`：新正文有它自己的来源。
-- `memory_events`：每条记忆怎么被用的——被搜到、用过、核对过、被反驳。次数、最近一次使用、衰减都从这里算；
-  180 天前的「被搜到」在写入时顺带清理（每条保留最近一次）。
-- `command_log`：命令日志，每次 `memory` 命令跑完留一行——`at`、`command`（search/add/edit/confirm/show/list/archive/restore/delete）、
+- `memory_events`：每条记忆怎么被用的——被搜到、用过、核对过、被反驳。使用次数和衰减只从 `used/verified` 算，
+  `hit` 只表示曝光；180 天前的 `hit` 在写入时顺带清理，最近一次真实使用或核对会保留。
+- `command_log`：命令日志，每次 `memory` 命令跑完留一行——`at`、`command`（search/add/edit/confirm/show/list/audit/archive/restore/delete）、
   `project`、`query`（只有 search 有，是查询词）、`ids`（命令给的或返回的记忆 id，JSON 数组，只有 id、没有正文）、`ok`（0 表示
-  被拒、重复、用法错误或出错）。搜了没命中就是 `ids = '[]'` 且 `ok = 1` 的一行。日志只在 `dispatch` 里写一次，各命令不自己记；
+  被拒、重复、用法错误或出错），以及 `agent`、`session_hash`、`workspace_root`、`matched`、`relevant`、`outcome`、
+  `error_code`、`elapsed_ms` 等诊断字段。搜了没命中就是 `ids = '[]'` 且 `ok = 1` 的一行。日志只在 `dispatch` 里写一次，各命令不自己记；
   每个 store 操作把经手的 id 记到当前命令名下，所以不会漏。删掉的记忆 id 仍留在日志里（id 不复用）。参数打错、在打开库之前就
-  被拒的命令不记；只读打开的库（沙箱）不写。日志不参与排序，也不会自动清理。
+  被拒的命令不记；只读打开的库（沙箱）不写。日志不参与排序；原始查询 90 天后清空，整行 365 天后删除。
   查某条记忆被哪些命令碰过：`SELECT c.* FROM command_log c, json_each(c.ids) j WHERE j.value = 12`。
 - `memories_fts`：全文索引，存分词后的结果。改了分词规则要升 `schemaVersion`，旧库下次能写入地打开时按新规则重建索引（只读打开时先用旧索引）。
 

@@ -122,6 +122,29 @@ func TestAMemoryIsWrittenWithJustItsWordsAndFoundByItsNumber(t *testing.T) {
 	}
 }
 
+func TestAuditSummarizesTheCommandLog(t *testing.T) {
+	r := newRun(t)
+	r.add("发布前做一次外部验证")
+	if code, out := r.memory("", "search", "指标体系", "外部验证", "EFA", "CFA"); code != 0 {
+		t.Fatalf("search: %d %q", code, out)
+	}
+	code, out := r.memory("", "audit", "--json")
+	if code != 0 {
+		t.Fatalf("audit: %d %q", code, out)
+	}
+	var report struct {
+		Searches         int            `json:"searches"`
+		NoStrongSearches int            `json:"noStrongSearches"`
+		Commands         map[string]int `json:"commands"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Searches != 1 || report.NoStrongSearches != 1 || report.Commands["search"] != 1 {
+		t.Fatalf("audit report: %+v", report)
+	}
+}
+
 // The header names what is out of the ordinary and nothing else.
 func TestTheHeaderNamesOnlyWhatIsOutOfTheOrdinary(t *testing.T) {
 	r := newRun(t)

@@ -47,27 +47,33 @@ type Hit struct {
 	Score float64
 	Decay float64
 	Counts
+	tier int
 }
 
-// Counts are a memory's events over the stats window, and when it was last
-// seen in use.
+// Counts are a memory's events over the stats window, when it was last relied
+// on, and when it was last returned.
 type Counts struct {
 	// Uses are the agents' reports that it was used or verified; a return
 	// from a search is not one.
 	Uses, Verified, Contradicted int
-	// LastUsed is the last time it was returned, used or verified, Unix
-	// seconds; nil if never. Decay runs from it.
+	// LastUsed is the last time it was used or verified, Unix seconds; nil if
+	// never. Decay runs from it. A search hit is kept separately in
+	// LastReturned and does not keep a memory alive.
 	LastUsed *uint64
+	// LastReturned is the last search that returned this memory, Unix seconds;
+	// nil if never.
+	LastReturned *uint64
 }
 
-// Search is the active memories that match query, best first, at most
-// limit; each one returned is noted as a hit, which keeps it from decaying.
+// Search is the active memories that strongly match query, best first, at most
+// limit; each one returned is noted as a hit for exposure, not for ranking.
 // A memory a newer one replaced (while that one is in use) is not returned,
 // and in a store of any size
 // neither is one that matches only on a stray word of the query (see
 // [weakMatch]).
 // project only reorders: a memory from another project still shows, ranked
-// lower, because filtering would hide exactly the lesson that generalises.
+// after this project and global memories, because filtering would hide exactly
+// the lesson that generalises.
 func (s *Store) Search(query string, project *string, limit int) ([]Hit, error) {
 	found, err := s.Find(query, project, "", limit)
 	return found.Hits, err
@@ -109,11 +115,12 @@ func (s *Store) Find(query string, project *string, kind string, limit int) (Fou
 		ids[i] = h.ID
 	}
 	s.touch(ids...)
-	// Noting what was returned is bookkeeping, which only keeps a memory from
-	// fading. When it cannot be written — a read-only store, a writer holding the
-	// lock past the busy timeout — the search has still found its memories, and
-	// answers with them: failing here would hand an agent an error in place of
-	// what it asked for, and it would read that as there being nothing.
+	// Noting what was returned is exposure bookkeeping; it does not keep the
+	// memory from fading. When it cannot be written — a read-only store, a
+	// writer holding the lock past the busy timeout — the search has still found
+	// its memories, and answers with them: failing here would hand an agent an
+	// error in place of what it asked for, and it would read that as there being
+	// nothing.
 	if s.readOnly == nil {
 		_ = s.recordHits(ids, now, project)
 	}
@@ -125,6 +132,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	if len(terms) == 0 || limit <= 0 {
 		return []Hit{}, 0, 0, nil
 	}
+	concepts := queryConcepts(query)
 	// The best matches are picked inside FTS5 first — its `rank` column with
 	// the weights set lets it keep only the top ones while it scans — and
 	// joined to their rows after. Archived and superseded rows are dropped
@@ -142,18 +150,19 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	}
 	type candidate struct {
 		Record
-		bm25 float64
+		bm25    float64
+		hasBM25 bool
+		exact   bool
 	}
-	var candidates []candidate
+	byID := make(map[int64]*candidate)
 	for rows.Next() {
-		var c candidate
-		r, err := scanRecord(rows, &c.bm25)
+		var score float64
+		r, err := scanRecord(rows, &score)
 		if err != nil {
 			rows.Close()
 			return nil, 0, 0, err
 		}
-		c.Record = r
-		candidates = append(candidates, c)
+		byID[r.ID] = &candidate{Record: r, bm25: score, hasBM25: true}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -168,20 +177,96 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 		matchQuery(terms), kind).Scan(&matched); err != nil {
 		return nil, 0, 0, err
 	}
+	// A literal identifier keeps a pass of its own: splitting GATE_API_KEY
+	// into gate, api and key loses the thing the person asked for. This pass
+	// is deliberately narrow; ordinary words still go through FTS and its
+	// Chinese windows.
+	exactMatches := 0
+	if literal := literalSearchTerm(query); literal != "" {
+		exactRows, err := s.db.Query(`SELECT `+recordColumns+`
+                       FROM memories m
+                      WHERE m.state = 'active' AND NOT `+replaced+`
+                        AND (?2 = '' OR m.kind = ?2)
+                        AND (instr(lower(m.content), lower(?1)) > 0
+                             OR instr(lower(m.keywords), lower(?1)) > 0)
+                      ORDER BY m.created_at DESC, m.id DESC
+                      LIMIT ?3`, literal, kind, MaxSearchLimit)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		for exactRows.Next() {
+			r, err := scanRecord(exactRows)
+			if err != nil {
+				exactRows.Close()
+				return nil, 0, 0, err
+			}
+			exactMatches++
+			if c, ok := byID[r.ID]; ok {
+				c.exact = true
+			} else {
+				byID[r.ID] = &candidate{Record: r, exact: true}
+			}
+		}
+		exactRows.Close()
+		if err := exactRows.Err(); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+	matched = max(matched, exactMatches)
+	candidates := make([]*candidate, 0, len(byID))
+	for _, c := range byID {
+		candidates = append(candidates, c)
+	}
 	best := 0.0
+	hasBest := false
 	for _, c := range candidates {
-		best = min(best, c.bm25)
+		if c.hasBM25 {
+			best = min(best, c.bm25)
+			hasBest = true
+		}
+	}
+	if !hasBest {
+		best = 0
 	}
 	var corpus int
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM memories m WHERE m.state = 'active' AND NOT " + replaced).Scan(&corpus); err != nil {
 		return nil, 0, 0, err
 	}
-	if corpus >= weakMatchCorpus {
-		// bm25 is negative, stronger is lower: keep what is at least weakMatch
-		// of the best.
-		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.bm25 > best*weakMatch })
+	// A long query is made of concepts, not just terms: four or more concepts
+	// need at least two of them present. A short two-topic query may still be
+	// answered by either topic, as the help promises.
+	minConcepts := 1
+	if len(concepts) >= 4 {
+		minConcepts = 2
 	}
+	kept := candidates[:0]
+	for _, c := range candidates {
+		if c.exact {
+			kept = append(kept, c)
+			continue
+		}
+		if corpus >= weakMatchCorpus && c.hasBM25 && c.bm25 > best*weakMatch {
+			continue
+		}
+		if len(concepts) > 0 {
+			set := indexWordSet(c.Content + " " + strings.Join(c.Keywords, " "))
+			matchedConcepts := 0
+			for _, concept := range concepts {
+				if conceptMatches(concept, set) {
+					matchedConcepts++
+				}
+			}
+			if matchedConcepts < minConcepts {
+				continue
+			}
+		}
+		kept = append(kept, c)
+	}
+	candidates = kept
 	relevant = len(candidates)
+	if relevant > MaxCandidates {
+		relevant = MaxCandidates
+	}
 	ids := make([]int64, len(candidates))
 	for i, c := range candidates {
 		ids[i] = c.ID
@@ -202,9 +287,22 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	for _, c := range candidates {
 		counts := allCounts[c.ID]
 		days := daysUnused(c.Record, counts, now)
+		relevance := 0.0
+		if c.exact {
+			relevance = 1
+		} else if c.hasBM25 {
+			relevance = Relevance(c.bm25, best)
+		}
+		relation := relateProjects(c.Project, project)
+		tier := 1
+		if c.exact {
+			tier = 0
+		} else if relation == ProjectOther {
+			tier = 2
+		}
 		score := Score(Signals{
-			Relevance:    Relevance(c.bm25, best),
-			Project:      relateProjects(c.Project, project),
+			Relevance:    relevance,
+			Project:      relation,
 			Uses:         counts.Uses,
 			Verified:     counts.Verified,
 			Contradicted: counts.Contradicted,
@@ -212,9 +310,12 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 			UsesAway:     allAway[c.ID].Uses,
 			VerifiedAway: allAway[c.ID].Verified,
 		})
-		hits = append(hits, Hit{Record: c.Record, Score: score, Decay: Decay(days), Counts: counts})
+		hits = append(hits, Hit{Record: c.Record, Score: score, Decay: Decay(days), Counts: counts, tier: tier})
 	}
 	slices.SortStableFunc(hits, func(a, b Hit) int {
+		if a.tier != b.tier {
+			return a.tier - b.tier
+		}
 		if a.Score != b.Score {
 			if a.Score > b.Score {
 				return -1
@@ -320,16 +421,16 @@ func withCounts(q queryer, records []Record, now uint64) ([]Hit, error) {
 	return hits, nil
 }
 
-// countsOf is each memory's event counts over the stats window and the last
-// time it was returned, used or verified, in one query; a memory with no
-// events is absent (zero Counts).
+// countsOf is each memory's event counts over the stats window, the last time
+// it was used or verified, and the last time it was returned, in one query; a
+// memory with no events is absent (zero Counts).
 func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
 	out := make(map[int64]Counts, len(ids))
 	if len(ids) == 0 {
 		return out, nil
 	}
 	window := int64(now) - statsWindowDays*86400
-	args := []any{window, HistoryVerified, HistoryContradicted}
+	args := []any{window, HistoryVerified, HistoryContradicted, HistoryHit}
 	// marks adds values to the arguments and returns their placeholders.
 	marks := func(n int, value func(int) any) string {
 		out := make([]string, n)
@@ -346,7 +447,8 @@ func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
               COALESCE(SUM(CASE WHEN at >= ?1 AND `+isUse+` THEN 1 ELSE 0 END), 0),
               COALESCE(SUM(CASE WHEN at >= ?1 AND kind = ?2 THEN 1 ELSE 0 END), 0),
               COALESCE(SUM(CASE WHEN at >= ?1 AND kind = ?3 THEN 1 ELSE 0 END), 0),
-              MAX(CASE WHEN `+isLive+` THEN at END)
+              MAX(CASE WHEN `+isLive+` THEN at END),
+              MAX(CASE WHEN kind = ?4 THEN at END)
             FROM memory_events WHERE memory_id IN (`+inIDs+`)
             GROUP BY memory_id`, args...)
 	if err != nil {
@@ -356,12 +458,15 @@ func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
 	for rows.Next() {
 		var (
 			id, uses, verified, contradicted int
-			last                             sql.NullInt64
+			lastUsed, lastReturned           sql.NullInt64
 		)
-		if err := rows.Scan(&id, &uses, &verified, &contradicted, &last); err != nil {
+		if err := rows.Scan(&id, &uses, &verified, &contradicted, &lastUsed, &lastReturned); err != nil {
 			return nil, err
 		}
-		out[int64(id)] = Counts{Uses: uses, Verified: verified, Contradicted: contradicted, LastUsed: optionalU64(last)}
+		out[int64(id)] = Counts{
+			Uses: uses, Verified: verified, Contradicted: contradicted,
+			LastUsed: optionalU64(lastUsed), LastReturned: optionalU64(lastReturned),
+		}
 	}
 	return out, rows.Err()
 }
@@ -436,18 +541,35 @@ func daysUnused(r Record, counts Counts, now uint64) float64 {
 // latest use is kept regardless, since decay runs from it.
 const eventRetentionDays = 180
 
+// Command log query text is more sensitive than its counters, so it expires
+// sooner. The row itself stays long enough to see usage trends; after a year it
+// is no longer useful for a local memory.
+const (
+	commandQueryRetentionDays = 90
+	commandLogRetentionDays   = 365
+)
+
 // Prune drops returns from a search older than eventRetentionDays, but never a
 // memory's latest use. Cheap; a write runs it, which is rare, and nothing has
 // to ask for it.
 func (s *Store) Prune() error {
-	cut := int64(s.now()) - eventRetentionDays*86400
+	now := int64(s.now())
+	cut := now - eventRetentionDays*86400
+	queryCut := now - commandQueryRetentionDays*86400
+	logCut := now - commandLogRetentionDays*86400
 	return s.inTx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`DELETE FROM memory_events
+		if _, err := tx.Exec(`DELETE FROM memory_events
                             WHERE at < ?1 AND kind = ?2
                               AND id NOT IN (SELECT id FROM (
                                   SELECT id, ROW_NUMBER() OVER (PARTITION BY memory_id ORDER BY at DESC) AS n
-                                    FROM memory_events WHERE kind IN (?3, ?4, ?5)) WHERE n = 1)`,
-			cut, HistoryHit, liveKinds[0], liveKinds[1], liveKinds[2])
+                                    FROM memory_events WHERE kind IN (?3, ?4)) WHERE n = 1)`,
+			cut, HistoryHit, liveKinds[0], liveKinds[1]); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE command_log SET query = NULL WHERE at < ?1 AND query IS NOT NULL`, queryCut); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM command_log WHERE at < ?1`, logCut)
 		return err
 	})
 }

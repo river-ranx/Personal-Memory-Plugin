@@ -156,6 +156,88 @@ func searchTerms(query string) []string {
 	return terms
 }
 
+// queryConcepts groups the query by the words the person wrote, rather than by
+// the two- and three-character windows Chinese is cut into. A concept counts as
+// matched when any of its indexed terms appears in the memory. This keeps a
+// long, multi-topic query from being satisfied by one stray word while still
+// letting a two-topic query find either topic.
+func queryConcepts(query string) []string {
+	var concepts []string
+	seen := map[string]struct{}{}
+	for _, field := range strings.Fields(query) {
+		terms := indexTokens(field)
+		if len(terms) == 0 {
+			continue
+		}
+		key := strings.Join(terms, " ")
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		concepts = append(concepts, field)
+	}
+	return concepts
+}
+
+// indexWordSet is the set of indexed terms in text, for concept coverage.
+func indexWordSet(text string) map[string]struct{} {
+	set := make(map[string]struct{})
+	for _, term := range indexTokens(text) {
+		set[term] = struct{}{}
+	}
+	return set
+}
+
+// conceptMatches reports whether any indexed term of concept is present in set.
+func conceptMatches(concept string, set map[string]struct{}) bool {
+	for _, term := range indexTokens(concept) {
+		if _, ok := set[term]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// literalSearchTerm is the query when it should be matched as a literal
+// identifier rather than only through its split words. GATE_API_KEY, a class
+// name, a path and an error code all lose their meaning when split on _, ., /
+// or #, so they get an exact-match pass in recall.
+func literalSearchTerm(query string) string {
+	query = strings.TrimSpace(query)
+	if len(strings.Fields(query)) != 1 || !looksLikeIdentifier(query) {
+		return ""
+	}
+	return fold(query)
+}
+
+// looksLikeIdentifier is the subset of literal terms worth preserving when a
+// memory is replaced or searched: identifiers, paths, versions and error codes.
+func looksLikeIdentifier(text string) bool {
+	text = strings.TrimSpace(text)
+	runes := []rune(text)
+	if len(runes) < 3 {
+		return false
+	}
+	if strings.ContainsAny(text, "_./#-") {
+		return true
+	}
+	hasUpper, hasLower, hasDigit := false, false, false
+	for i, r := range runes {
+		switch {
+		case unicode.IsUpper(r):
+			hasUpper = true
+		case unicode.IsLower(r):
+			hasLower = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		}
+		if i > 0 && unicode.IsLower(runes[i-1]) && unicode.IsUpper(r) {
+			return true
+		}
+	}
+	return hasUpper && hasLower && hasDigit
+}
+
 // A space-delimited word is used whole, and short ones are dropped — a
 // two-letter word matches most of any corpus. A run of CJK has no spaces, so
 // it is cut into two-character windows instead, which is what actually finds

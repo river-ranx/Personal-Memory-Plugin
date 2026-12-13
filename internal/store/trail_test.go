@@ -92,3 +92,32 @@ func TestADatabaseFromBeforeTheLogGetsTheTable(t *testing.T) {
 		t.Fatalf("rows %v", got)
 	}
 }
+
+func TestPruneExpiresCommandQueryBeforeTheRow(t *testing.T) {
+	s := open(t)
+	setClock(s, 1_800_000_000)
+	if err := s.LogCommand(CommandRun{Command: "search", Query: "敏感 查询", OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	setClock(s, 1_800_000_000+commandQueryRetentionDays*86400+1)
+	if err := s.Prune(); err != nil {
+		t.Fatal(err)
+	}
+	var rows, queries int
+	if err := s.db.QueryRow(`SELECT COUNT(*), COUNT(query) FROM command_log`).Scan(&rows, &queries); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || queries != 0 {
+		t.Fatalf("after query retention: rows=%d queries=%d", rows, queries)
+	}
+	setClock(s, 1_800_000_000+commandLogRetentionDays*86400+1)
+	if err := s.Prune(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM command_log`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("after row retention: rows=%d", rows)
+	}
+}

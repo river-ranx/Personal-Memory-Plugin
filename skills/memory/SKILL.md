@@ -26,7 +26,7 @@ memory add - --kind practice <<'TEXT'   # 正文长、带引号或反引号时�
 TEXT
 memory confirm 12                       # 用到了、没发现问题
 memory edit 12 --kind preference        # 写错了类型：原地改，id 不变；归属项目写错用 --set-project DIR
-memory show 12 | list | archive 12 | delete 12
+memory show 12 | list | audit [--days N] | archive 12 | delete 12
 ```
 
 **不确定怎么用，先看帮助，不要猜参数**：`memory --help` 是总览，`memory add --help` 是一条命令的全部
@@ -142,9 +142,9 @@ memory confirm 12 --outcome contradicted --note "…"   # 只知道它不对了
 memory edit 12 --kind preference                      # 只是类型写错了：原地改
 ```
 
-取代时只写新正文，旧的类型、关键词、项目会继承；新的被删除或归档，旧的重新可用。只是写错了（类型、关键词、错字）
+取代时只写新正文，旧的类型和项目会继承，旧关键词会与新关键词合并，旧的精确标识符不会因为新正文换了说法而丢掉。新的被删除或归档，旧的重新可用。只是写错了（类型、关键词、错字）
 别用 `--supersedes`（会换 id、改成今天）：用 `memory edit <id> --kind … --keywords … --content …` 原地改，
 id、历史、时间、项目都不变。
 
-排序：关键词里的命中比正文重；这个项目（当前目录、它的上级和子目录）的排在前面，别的项目的照样返回；
-被你确认用过、核对过的排前，被反驳的、很久没用到的往后；被新记忆取代的、已归档的不返回。
+排序：关键词里的命中比正文重；精确标识符先匹配；这个项目（当前目录、它的上级和子目录）和 global 的排在前面，别的项目的结果只填剩余位置；
+被你确认用过、核对过的排前，被反驳的、很久没用到的往后；只是被搜到不会延长衰减；被新记忆取代的、已归档的不返回。

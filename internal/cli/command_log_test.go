@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -88,5 +90,78 @@ func TestAMistypedFlagIsNotLogged(t *testing.T) {
 	}
 	if after := len(r.logRows()); after != before {
 		t.Fatalf("%d rows before, %d after", before, after)
+	}
+}
+
+func TestSearchAndFailureOutcomesAreStructured(t *testing.T) {
+	r := newRun(t)
+	r.add("发布前做一次外部验证")
+	if code, out := r.memory("", "search", "指标体系", "外部验证", "EFA", "CFA", "--limit", "8"); code != 0 {
+		t.Fatalf("search: %d %q", code, out)
+	}
+	db, err := sql.Open("sqlite", r.home+"/memory.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var outcome, kind string
+	var matched, relevant, limit int
+	if err := db.QueryRow(`SELECT outcome, kind, matched, relevant, limit_n FROM command_log
+	                        WHERE command='search' ORDER BY id DESC LIMIT 1`).
+		Scan(&outcome, &kind, &matched, &relevant, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "no_strong_match" || kind != "" || matched == 0 || relevant != 0 || limit != 8 {
+		t.Fatalf("search row: outcome=%q kind=%q matched=%d relevant=%d limit=%d", outcome, kind, matched, relevant, limit)
+	}
+
+	code, out := r.memory("", "add", "发布前做一次外部验证", "--kind", "fact")
+	if code == 0 {
+		t.Fatalf("duplicate add succeeded: %q", out)
+	}
+	var ok int
+	if err := db.QueryRow(`SELECT ok, outcome, error_code FROM command_log
+	                        WHERE command='add' ORDER BY id DESC LIMIT 1`).
+		Scan(&ok, &outcome, &kind); err != nil {
+		t.Fatal(err)
+	}
+	if ok != 0 || outcome != "duplicate" || kind != "duplicate" {
+		t.Fatalf("duplicate row: ok=%d outcome=%q code=%q", ok, outcome, kind)
+	}
+}
+
+func TestCommandLogRecordsAgentAndHashedSession(t *testing.T) {
+	r := newRun(t)
+	var out, errw bytes.Buffer
+	code := Main([]string{"search", "发版"}, Env{
+		Getenv: func(k string) string {
+			switch k {
+			case "MEMORY_HOME":
+				return r.home
+			case "CODEX_VERSION":
+				return "0.test"
+			case "CODEX_THREAD_ID":
+				return "raw-session-id"
+			default:
+				return ""
+			}
+		},
+		Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errw, Cwd: r.cwd,
+	})
+	if code != 0 {
+		t.Fatalf("search: %d %q", code, out.String()+errw.String())
+	}
+	db, err := sql.Open("sqlite", r.home+"/memory.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var agent, session, workspace string
+	if err := db.QueryRow(`SELECT agent, session_hash, COALESCE(workspace_root,'') FROM command_log
+	                        WHERE command='search' ORDER BY id DESC LIMIT 1`).Scan(&agent, &session, &workspace); err != nil {
+		t.Fatal(err)
+	}
+	if agent != "codex" || session == "" || session == "raw-session-id" || len(session) != 16 || workspace != r.cwd {
+		t.Fatalf("metadata: agent=%q session=%q workspace=%q cwd=%q", agent, session, workspace, r.cwd)
 	}
 }

@@ -86,14 +86,23 @@ func Relevance(bm25, best float64) float64 {
 // Score is a candidate's rank: its relevance scaled by every signal.
 func Score(s Signals) float64 {
 	score := s.Relevance
+	uses, verified := float64(s.Uses), float64(s.Verified)
 	switch s.Project {
 	case ProjectSame:
 		score *= projectSameBoost
+		uses, verified = weighted(s.Uses, s.UsesAway), weighted(s.Verified, s.VerifiedAway)
+	case ProjectUnknown:
+		uses, verified = weighted(s.Uses, s.UsesAway), weighted(s.Verified, s.VerifiedAway)
 	case ProjectOther:
+		// A memory that belongs elsewhere earns cross-project rank only from
+		// reports made in the project asking for it. Its home project's use
+		// history is not evidence that it applies here.
+		uses = float64(max(s.Uses-s.UsesAway, 0))
+		verified = float64(max(s.Verified-s.VerifiedAway, 0))
 		score *= projectOtherFactor
 	}
-	score *= 1 + math.Log1p(weighted(s.Uses, s.UsesAway))
-	score *= 1 + confirmWeight*math.Log1p(weighted(s.Verified, s.VerifiedAway))
+	score *= 1 + math.Log1p(max(uses, 0))
+	score *= 1 + confirmWeight*math.Log1p(max(verified, 0))
 	score /= 1 + contradictWeight*float64(max(s.Contradicted, 0))
 	return score * Decay(s.DaysSinceUse)
 }

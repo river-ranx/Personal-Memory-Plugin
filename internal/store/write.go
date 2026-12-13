@@ -18,9 +18,10 @@ const (
 	HistoryContradicted = "contradicted"
 )
 
-// liveKinds keep a memory from fading: returned to a search, used, verified.
-// Decay runs from the latest of them.
-var liveKinds = []string{HistoryHit, HistoryUsed, HistoryVerified}
+// liveKinds keep a memory from fading: only a report that it was relied on or
+// verified counts. Being returned to a search is exposure, not use; otherwise a
+// broad match could keep itself near the top forever.
+var liveKinds = []string{HistoryUsed, HistoryVerified}
 
 // useKinds count as a use, which raises a memory's rank: only what an agent
 // reports with confirm. Being returned to a search is not a use, or a memory

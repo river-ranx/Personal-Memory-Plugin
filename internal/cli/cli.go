@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,12 +187,13 @@ func dispatch(args []string, env Env) error {
 			return err
 		}
 		defer s.Close()
-		c := command{s: s, env: env, flags: flags, args: positional}
+		c := command{s: s, env: env, flags: flags, args: positional, meta: &runMeta{}}
+		started := time.Now()
 		runErr := cmd.run(c)
 		// The one place every command passes: a row in the command log, however
 		// it ended. A command refused before the database is opened (a mistyped
 		// flag) never gets here, and is not logged.
-		c.logRun(args[0], runErr)
+		c.logRun(args[0], runErr, time.Since(started))
 		return runErr
 	}()
 	// A misuse is answered with how to use the command right.
@@ -287,6 +289,28 @@ type command struct {
 	env   Env
 	flags flags
 	args  []string
+	meta  *runMeta
+}
+
+// runMeta is what a command learns while it runs and the dispatcher adds to
+// the command log afterwards. Keeping it separate from the visible answer lets
+// diagnostics stay stable when output wording changes.
+type runMeta struct {
+	Limit, Matched, Relevant int
+	Kind, Scope              string
+	Outcome, ErrorCode       string
+}
+
+func (c command) noteOutcome(outcome, code string) {
+	if c.meta == nil {
+		return
+	}
+	if outcome != "" {
+		c.meta.Outcome = outcome
+	}
+	if code != "" {
+		c.meta.ErrorCode = code
+	}
 }
 
 // project is the one asked about: --project, else the working directory the
@@ -304,12 +328,102 @@ func (c command) project() *string {
 
 // logRun writes the command's row in the command log. The log is bookkeeping,
 // so a failure to write it is not the command's failure.
-func (c command) logRun(name string, runErr error) {
+func (c command) logRun(name string, runErr error, elapsed time.Duration) {
 	query := ""
 	if name == "search" {
 		query = strings.Join(c.args, " ")
 	}
-	_ = c.s.LogCommand(store.CommandRun{Command: name, Project: c.project(), Query: query, OK: runErr == nil})
+	meta := runMeta{}
+	if c.meta != nil {
+		meta = *c.meta
+	}
+	outcome, code := meta.Outcome, meta.ErrorCode
+	if outcome == "" {
+		outcome, code = classifyRunError(runErr)
+	}
+	_ = c.s.LogCommand(store.CommandRun{
+		Command: name, Project: c.project(), Query: query, OK: runErr == nil,
+		Agent: agentOf(c.env.Getenv), SessionHash: sessionHash(c.env.Getenv),
+		WorkspaceRoot: workspaceRoot(c.env.Cwd), Scope: meta.Scope, Limit: meta.Limit,
+		Kind: meta.Kind, Matched: meta.Matched, Relevant: meta.Relevant,
+		Outcome: outcome, ErrorCode: code, ElapsedMS: max(elapsed.Milliseconds(), 0),
+	})
+}
+
+func classifyRunError(err error) (outcome, code string) {
+	if err == nil {
+		return "ok", ""
+	}
+	var usage usageError
+	if errors.As(err, &usage) {
+		return "usage", "usage"
+	}
+	var duplicate *store.Duplicate
+	if errors.As(err, &duplicate) {
+		return "duplicate", "duplicate"
+	}
+	var unavailable *store.UnavailableError
+	if errors.As(err, &unavailable) {
+		return "unavailable", "unavailable"
+	}
+	switch {
+	case errors.Is(err, store.ErrRefused):
+		return "refused", "refused"
+	case errors.Is(err, store.ErrInvalid):
+		return "invalid", "invalid"
+	case errors.Is(err, store.ErrNotFound):
+		return "not_found", "not_found"
+	case errors.Is(err, ErrReported):
+		return "reported", "reported"
+	default:
+		return "error", "error"
+	}
+}
+
+func agentOf(getenv func(string) string) string {
+	if v := strings.TrimSpace(getenv("MEMORY_AGENT")); v != "" {
+		return v
+	}
+	switch {
+	case getenv("CODEX_THREAD_ID") != "" || getenv("CODEX_SESSION_ID") != "" || getenv("CODEX_VERSION") != "":
+		return "codex"
+	case getenv("CLAUDECODE") != "" || getenv("CLAUDE_CODE_ENTRYPOINT") != "":
+		return "claude"
+	case getenv("ANTIGRAVITY_SESSION_ID") != "" || getenv("ANTIGRAVITY_AGENT") != "":
+		return "antigravity"
+	case getenv("OPENCODE_SESSION_ID") != "":
+		return "opencode"
+	case getenv("PI_SESSION_ID") != "":
+		return "pi"
+	default:
+		return ""
+	}
+}
+
+func sessionHash(getenv func(string) string) string {
+	for _, name := range []string{"MEMORY_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_SESSION_ID", "ANTIGRAVITY_SESSION_ID", "OPENCODE_SESSION_ID", "PI_SESSION_ID"} {
+		if raw := strings.TrimSpace(getenv(name)); raw != "" {
+			sum := sha256.Sum256([]byte(raw))
+			return fmt.Sprintf("%x", sum[:8])
+		}
+	}
+	return ""
+}
+
+func workspaceRoot(cwd string) string {
+	dir := store.NormalizeProject(cwd)
+	if dir == "" {
+		return ""
+	}
+	for current := dir; ; current = filepath.Dir(current) {
+		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
+			return current
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return dir
+		}
+	}
 }
 
 func (c command) search() error {
@@ -325,18 +439,32 @@ func (c command) search() error {
 	if err != nil {
 		return err
 	}
+	shown := min(max(limit, 1), store.MaxSearchLimit)
+	if c.meta != nil {
+		c.meta.Limit, c.meta.Kind, c.meta.Scope = shown, kind, "all"
+	}
 	project := c.project()
 	found, err := c.s.Find(query, project, kind, limit)
 	if err != nil {
 		return err
 	}
 	hits := found.Hits
-	shown := min(limit, store.MaxSearchLimit)
+	if c.meta != nil {
+		c.meta.Matched, c.meta.Relevant = found.Matched, found.Relevant
+		if len(hits) == 0 {
+			c.meta.Outcome = "no_match"
+			if found.Matched > 0 {
+				c.meta.Outcome = "no_strong_match"
+			}
+		} else {
+			c.meta.Outcome = "found"
+		}
+	}
 	if c.flags.has("json") {
 		return c.json(map[string]any{"memories": views(hits), "matched": found.Matched, "relevant": found.Relevant, "limit": shown})
 	}
 	if len(hits) == 0 {
-		fmt.Fprintln(c.env.Stdout, c.noMatch(query, kind))
+		fmt.Fprintln(c.env.Stdout, c.noMatch(query, kind, found.Matched))
 	}
 	c.printAll(hits, project)
 	if found.Relevant > len(hits) {
@@ -370,9 +498,15 @@ func moreRelevant(relevant, shown int, kind string) string {
 // windows, so 图 matches nothing however much 图 is in the store. Saying that
 // is better than sending the agent to try a synonym of a query that cannot
 // work.
-func (c command) noMatch(query, kind string) string {
+func (c command) noMatch(query, kind string, matched int) string {
 	if len([]rune(strings.TrimSpace(query))) == 1 {
 		return "No memories match. A single character is too short to search with: give a two-character word (图片, 图表), or a word or two more."
+	}
+	if matched > 0 {
+		if kind != "" {
+			return fmt.Sprintf("No strong memories of kind %s match. The words occur in the store, but only weakly; use a more specific name, or leave out --kind.", kind)
+		}
+		return "No strong memories match. The words occur in the store, but only weakly; use a more specific name, an exact identifier, or fewer words."
 	}
 	if kind != "" {
 		return fmt.Sprintf("No memories of kind %s match. Try other words, or leave out --kind: a synonym, the English name, another name for the thing — or fewer words.", kind)
@@ -427,10 +561,12 @@ func (c command) add() error {
 	// How long ago the memory being replaced was written, before it is replaced.
 	replacedAge := time.Duration(-1)
 	replacedText := ""
+	var replacedKeywords []string
 	if d.Supersedes != nil {
 		if old, err := c.s.Entry(*d.Supersedes); err == nil {
 			replacedAge = time.Since(time.Unix(int64(old.CreatedAt), 0))
 			replacedText = old.Content
+			replacedKeywords = old.Keywords
 		}
 	}
 	if strings.TrimSpace(d.Kind) == "" && d.Supersedes == nil {
@@ -441,6 +577,7 @@ func (c command) add() error {
 	var duplicate *store.Duplicate
 	switch {
 	case errors.As(err, &duplicate):
+		c.noteOutcome("duplicate", "duplicate")
 		existing := make([]store.Hit, len(duplicate.Existing))
 		for i, r := range duplicate.Existing {
 			existing[i] = store.Hit{Record: r, Decay: 1}
@@ -456,7 +593,10 @@ func (c command) add() error {
 		code := "invalid"
 		if errors.Is(err, store.ErrRefused) {
 			code = "refused"
+		} else if errors.Is(err, store.ErrNotFound) {
+			code = "not_found"
 		}
+		c.noteOutcome(code, code)
 		if c.flags.has("json") {
 			_ = c.json(map[string]any{"error": code, "message": err.Error()})
 			return ErrReported
@@ -466,12 +606,20 @@ func (c command) add() error {
 	case err != nil:
 		return err
 	}
+	c.noteOutcome("stored", "")
 	// Housekeeping rides on a write, which is rare; a failure is retried at the next.
 	_ = c.s.Prune()
 	// Keywords that only repeat the text are stored all the same; saying so
 	// teaches the next write what a keyword is for.
 	inText := store.KeywordsInText(m.Content, d.Keywords)
 	_, dropped := store.CleanKeywords(d.Keywords)
+	var inheritedKeywords []string
+	for _, keyword := range replacedKeywords {
+		if !slices.ContainsFunc(d.Keywords, func(k string) bool { return strings.EqualFold(k, keyword) }) &&
+			slices.ContainsFunc(m.Keywords, func(k string) bool { return strings.EqualFold(k, keyword) }) {
+			inheritedKeywords = append(inheritedKeywords, keyword)
+		}
+	}
 	length := utf8.RuneCountInString(m.Content)
 	hints := store.WriteHints(m.Content)
 	// A memory replaced soon after it was written was most likely written wrong,
@@ -499,6 +647,9 @@ func (c command) add() error {
 		if len(dropped) > 0 {
 			answer["keywordsDropped"] = dropped
 		}
+		if len(inheritedKeywords) > 0 {
+			answer["inheritedKeywords"] = inheritedKeywords
+		}
 		if length > store.LongContent {
 			answer["tooLong"] = length
 		}
@@ -511,6 +662,9 @@ func (c command) add() error {
 		// the answer would otherwise leave it to be assumed.
 		if m.Project != nil && !store.SameProject(*m.Project, c.env.Cwd) {
 			fmt.Fprintf(c.env.Stdout, "It replaces %s and keeps its project: %s.\n", store.FormatID(*d.Supersedes), *m.Project)
+		}
+		if len(inheritedKeywords) > 0 {
+			fmt.Fprintf(c.env.Stdout, "Kept searchable from %s: %s.\n", store.FormatID(*d.Supersedes), strings.Join(inheritedKeywords, ", "))
 		}
 	}
 	if len(dropped) > 0 {
@@ -576,6 +730,14 @@ func (c command) confirm() error {
 	done, err := c.s.ConfirmIn(c.project(), ids, store.Outcome(outcome), c.flags.one("note"))
 	if err != nil {
 		return err
+	}
+	c.noteOutcome("confirmed", "")
+	if len(done.Missing) > 0 && len(done.Repeated)+len(done.Missing) < len(ids) {
+		c.noteOutcome("partial", "not_found")
+	} else if len(done.Missing) > 0 {
+		c.noteOutcome("not_found", "not_found")
+	} else if len(done.Repeated) == len(ids) {
+		c.noteOutcome("repeated", "")
 	}
 	if c.flags.has("json") {
 		return c.json(map[string]any{"missing": orEmpty(done.Missing), "repeated": orEmpty(done.Repeated)})
@@ -665,6 +827,111 @@ func (c command) list() error {
 	return nil
 }
 
+type auditMemoryView struct {
+	ID      int64   `json:"id"`
+	Returns int     `json:"returns"`
+	Kind    string  `json:"kind"`
+	Content string  `json:"content"`
+	Project *string `json:"project,omitempty"`
+}
+
+type auditView struct {
+	From              string            `json:"from"`
+	To                string            `json:"to"`
+	Commands          map[string]int    `json:"commands"`
+	Outcomes          map[string]int    `json:"outcomes"`
+	Searches          int               `json:"searches"`
+	EmptySearches     int               `json:"emptySearches"`
+	NoStrongSearches  int               `json:"noStrongSearches"`
+	SearchHits        int               `json:"searchHits"`
+	Matched           int               `json:"matched"`
+	Relevant          int               `json:"relevant"`
+	FirstWithMemory   int               `json:"firstWithMemory"`
+	CrossProjectFirst int               `json:"crossProjectFirst"`
+	DistinctReturned  int               `json:"distinctReturned"`
+	DistinctConfirmed int               `json:"distinctConfirmed"`
+	TopUnused         []auditMemoryView `json:"topUnused"`
+}
+
+func (c command) audit() error {
+	days, err := c.flags.int("days", 30)
+	if err != nil {
+		return err
+	}
+	var project *string
+	if c.flags.has("project") {
+		project = c.project()
+	}
+	report, err := c.s.Audit(days, project)
+	if err != nil {
+		return err
+	}
+	c.noteOutcome("ok", "")
+	top := make([]auditMemoryView, len(report.TopUnused))
+	for i, memory := range report.TopUnused {
+		top[i] = auditMemoryView{
+			ID: memory.ID, Returns: memory.Returns, Kind: memory.Kind,
+			Content: memory.Content, Project: memory.Project,
+		}
+	}
+	if c.flags.has("json") {
+		return c.json(auditView{
+			From: day(report.Since), To: day(report.Until), Commands: report.Commands,
+			Outcomes: report.Outcomes, Searches: report.Searches, EmptySearches: report.EmptySearches,
+			NoStrongSearches: report.NoStrongSearches, SearchHits: report.SearchHits,
+			Matched: report.Matched, Relevant: report.Relevant, FirstWithMemory: report.FirstWithMemory,
+			CrossProjectFirst: report.CrossProjectFirst, DistinctReturned: report.DistinctReturned,
+			DistinctConfirmed: report.DistinctConfirmed, TopUnused: top,
+		})
+	}
+	fmt.Fprintf(c.env.Stdout, "memory audit: %s through %s\n", day(report.Since), day(report.Until))
+	fmt.Fprintf(c.env.Stdout, "commands: %s\n", countList(report.Commands))
+	fmt.Fprintf(c.env.Stdout, "outcomes: %s\n", countList(report.Outcomes))
+	fmt.Fprintf(c.env.Stdout, "search: %d runs, %d with results, %d empty (%d had only weak matches)\n",
+		report.Searches, report.SearchHits, report.EmptySearches, report.NoStrongSearches)
+	if report.FirstWithMemory > 0 {
+		fmt.Fprintf(c.env.Stdout, "first result: %d of %d from another project (%.1f%%)\n",
+			report.CrossProjectFirst, report.FirstWithMemory, 100*float64(report.CrossProjectFirst)/float64(report.FirstWithMemory))
+	}
+	if report.DistinctReturned > 0 {
+		fmt.Fprintf(c.env.Stdout, "feedback: %d of %d returned memories confirmed (%.1f%%)\n",
+			report.DistinctConfirmed, report.DistinctReturned, 100*float64(report.DistinctConfirmed)/float64(report.DistinctReturned))
+	}
+	if len(report.TopUnused) == 0 {
+		fmt.Fprintln(c.env.Stdout, "high-exposure unused: none")
+		return nil
+	}
+	fmt.Fprintln(c.env.Stdout, "high-exposure unused:")
+	for _, memory := range report.TopUnused {
+		fmt.Fprintf(c.env.Stdout, "  #%d returned=%d kind=%s %s\n", memory.ID, memory.Returns, memory.Kind, excerpt(memory.Content, 90))
+	}
+	return nil
+}
+
+func countList(counts map[string]int) string {
+	keys := make([]string, 0, len(counts))
+	for key := range counts {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", key, counts[key]))
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func excerpt(text string, n int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= n {
+		return string(runes)
+	}
+	return string(runes[:n]) + "..."
+}
+
 // edit corrects a memory in place: same id, same history, same project. It is
 // for what was written wrong, not for what has changed.
 func (c command) edit() error {
@@ -731,6 +998,7 @@ func (c command) edit() error {
 	var duplicate *store.Duplicate
 	switch {
 	case errors.As(err, &duplicate):
+		c.noteOutcome("duplicate", "duplicate")
 		if c.flags.has("json") {
 			_ = c.json(map[string]any{"error": "duplicate", "message": duplicate.Error()})
 			return ErrReported
@@ -741,7 +1009,10 @@ func (c command) edit() error {
 		code := "invalid"
 		if errors.Is(err, store.ErrRefused) {
 			code = "refused"
+		} else if errors.Is(err, store.ErrNotFound) {
+			code = "not_found"
 		}
+		c.noteOutcome(code, code)
 		if c.flags.has("json") {
 			_ = c.json(map[string]any{"error": code, "message": err.Error()})
 			return ErrReported
@@ -751,6 +1022,7 @@ func (c command) edit() error {
 	case err != nil:
 		return err
 	}
+	c.noteOutcome("updated", "")
 	// Words asked for and not kept were past the limit: said, since a keyword
 	// silently lost is a way to find the memory that the writer thinks is there.
 	var notKept []string
@@ -970,6 +1242,7 @@ type memoryView struct {
 	Verified     int     `json:"verified"`
 	Contradicted int     `json:"contradicted"`
 	LastUsed     string  `json:"lastUsed,omitempty"`
+	LastReturned string  `json:"lastReturned,omitempty"`
 	Project      string  `json:"project,omitempty"`
 	SupersededBy int64   `json:"supersededBy,omitempty"`
 	Archived     bool    `json:"archived,omitempty"`
@@ -980,7 +1253,7 @@ func view(h store.Hit) memoryView {
 	v := memoryView{
 		ID: h.ID, Kind: h.Kind, Content: h.Content, Keywords: orEmptyStrings(h.Keywords), Written: day(h.CreatedAt),
 		Confidence: h.Confidence, Source: h.Source, Verified: h.Verified, Contradicted: h.Contradicted,
-		Uses: h.Uses, LastUsed: lastUsed(h.LastUsed),
+		Uses: h.Uses, LastUsed: dayOf(h.LastUsed), LastReturned: dayOf(h.LastReturned),
 		Archived: h.State == store.StateArchived, Decay: h.Decay,
 	}
 	if h.Project != nil {
@@ -1016,9 +1289,8 @@ func orEmptyStrings(words []string) []string {
 	return words
 }
 
-// lastUsed is when a memory was last returned, used or verified; empty when
-// it never was.
-func lastUsed(unix *uint64) string {
+// dayOf is an event's day, empty when it never happened.
+func dayOf(unix *uint64) string {
 	if unix == nil {
 		return ""
 	}

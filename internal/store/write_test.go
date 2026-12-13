@@ -21,15 +21,16 @@ func TestSupersedingKeepsWhatTheNewTextDoesNotSay(t *testing.T) {
 		t.Fatalf("found by the old keyword: %v", ids(hits))
 	}
 
-	// What is said is what is kept.
+	// New words are kept first, and existing handles remain searchable unless
+	// the new text itself still contains them.
 	third := write(t, s, Draft{Content: "发版改走 main 分支，签名由 CI 自动完成", Kind: KindDecision,
 		Keywords: []string{"main"}, Supersedes: &fresh.ID})
-	if third.Kind != KindDecision || strings.Join(third.Keywords, ",") != "main" {
+	if third.Kind != KindDecision || strings.Join(third.Keywords, ",") != "main,发版,release,notarize" {
 		t.Fatalf("stored %+v", third)
 	}
 	// Blank keywords say nothing either.
 	fourth := write(t, s, Draft{Content: "发版改走 main 分支，签名由 CI 自动完成并通知", Keywords: []string{" ", ""}, Supersedes: &third.ID})
-	if strings.Join(fourth.Keywords, ",") != "main" || fourth.Kind != KindDecision {
+	if strings.Join(fourth.Keywords, ",") != "main,发版,release,notarize" || fourth.Kind != KindDecision {
 		t.Fatalf("stored %+v", fourth)
 	}
 }
