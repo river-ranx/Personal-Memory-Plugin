@@ -96,17 +96,25 @@ func (s *Store) SearchKind(query string, project *string, kind string, limit int
 // number a caller that shows fewer says, since a limit that silently drops
 // results looks like a memory that is not there, and a count that is mostly
 // noise teaches an agent to ignore the note.
+//
+// Left is the first few relevant memories the limit cut, best first, so a
+// caller can name them (id and a line of text) and the agent can open one with
+// `show` instead of guessing a narrower query.
 type Found struct {
 	Hits     []Hit
+	Left     []Hit
 	Matched  int
 	Relevant int
 }
+
+// maxLeft is how many of the memories a limit cut a search names.
+const maxLeft = 5
 
 // Find is [Store.Search] with the count of everything the query matched,
 // before the limit.
 func (s *Store) Find(query string, project *string, kind string, limit int) (Found, error) {
 	now := s.now()
-	hits, matched, relevant, err := s.recall(query, project, kind, min(max(limit, 1), MaxSearchLimit), now)
+	hits, left, matched, relevant, err := s.recall(query, project, kind, min(max(limit, 1), MaxSearchLimit), now)
 	if err != nil || len(hits) == 0 {
 		return Found{Hits: hits, Matched: matched, Relevant: relevant}, err
 	}
@@ -124,13 +132,13 @@ func (s *Store) Find(query string, project *string, kind string, limit int) (Fou
 	if s.readOnly == nil {
 		_ = s.recordHits(ids, now, project)
 	}
-	return Found{Hits: hits, Matched: matched, Relevant: relevant}, nil
+	return Found{Hits: hits, Left: left, Matched: matched, Relevant: relevant}, nil
 }
 
-func (s *Store) recall(query string, project *string, kind string, limit int, now uint64) (hits []Hit, matched, relevant int, err error) {
+func (s *Store) recall(query string, project *string, kind string, limit int, now uint64) (hits, left []Hit, matched, relevant int, err error) {
 	terms := searchTerms(query)
 	if len(terms) == 0 || limit <= 0 {
-		return []Hit{}, 0, 0, nil
+		return []Hit{}, nil, 0, 0, nil
 	}
 	concepts := queryConcepts(query)
 	// The best matches are picked inside FTS5 first — its `rank` column with
@@ -146,7 +154,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
               ORDER BY best.score
               LIMIT ?4`, matchQuery(terms), bm25Rank, 2*candidateLimit, candidateLimit, kind)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	type candidate struct {
 		Record
@@ -160,13 +168,13 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 		r, err := scanRecord(rows, &score)
 		if err != nil {
 			rows.Close()
-			return nil, 0, 0, err
+			return nil, nil, 0, 0, err
 		}
 		byID[r.ID] = &candidate{Record: r, bm25: score, hasBM25: true}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	// How many the query matched in all, before the limit — asked after the
 	// rows are closed, since the store has one connection.
@@ -175,7 +183,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
                              WHERE memories_fts MATCH ?1 AND m.state = 'active'
                                AND NOT `+replaced+` AND (?2 = '' OR m.kind = ?2)`,
 		matchQuery(terms), kind).Scan(&matched); err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	// A literal identifier keeps a pass of its own: splitting GATE_API_KEY
 	// into gate, api and key loses the thing the person asked for. This pass
@@ -192,13 +200,13 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
                       ORDER BY m.created_at DESC, m.id DESC
                       LIMIT ?3`, literal, kind, MaxSearchLimit)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, nil, 0, 0, err
 		}
 		for exactRows.Next() {
 			r, err := scanRecord(exactRows)
 			if err != nil {
 				exactRows.Close()
-				return nil, 0, 0, err
+				return nil, nil, 0, 0, err
 			}
 			exactMatches++
 			if c, ok := byID[r.ID]; ok {
@@ -209,7 +217,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 		}
 		exactRows.Close()
 		if err := exactRows.Err(); err != nil {
-			return nil, 0, 0, err
+			return nil, nil, 0, 0, err
 		}
 	}
 	matched = max(matched, exactMatches)
@@ -230,7 +238,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	}
 	var corpus int
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM memories m WHERE m.state = 'active' AND NOT " + replaced).Scan(&corpus); err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	// A long query is made of concepts, not just terms: four or more concepts
 	// need at least two of them present. A short two-topic query may still be
@@ -273,7 +281,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	}
 	allCounts, err := countsOf(s.db, ids, now)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	owners := make(map[int64]*string, len(candidates))
 	for _, c := range candidates {
@@ -281,7 +289,7 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 	}
 	allAway, err := awayOf(s.db, ids, now, project, owners)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	hits = make([]Hit, 0, len(candidates))
 	for _, c := range candidates {
@@ -325,9 +333,10 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 		return int(int64(b.CreatedAt) - int64(a.CreatedAt))
 	})
 	if len(hits) > limit {
+		left = hits[limit:min(len(hits), limit+maxLeft)]
 		hits = hits[:limit]
 	}
-	return hits, matched, relevant, nil
+	return hits, left, matched, relevant, nil
 }
 
 // Entry is one memory with its counts and decay.

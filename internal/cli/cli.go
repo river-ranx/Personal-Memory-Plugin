@@ -401,7 +401,7 @@ func agentOf(getenv func(string) string) string {
 }
 
 func sessionHash(getenv func(string) string) string {
-	for _, name := range []string{"MEMORY_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_SESSION_ID", "ANTIGRAVITY_SESSION_ID", "OPENCODE_SESSION_ID", "PI_SESSION_ID"} {
+	for _, name := range []string{"MEMORY_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "ANTIGRAVITY_SESSION_ID", "OPENCODE_SESSION_ID", "PI_SESSION_ID"} {
 		if raw := strings.TrimSpace(getenv(name)); raw != "" {
 			sum := sha256.Sum256([]byte(raw))
 			return fmt.Sprintf("%x", sum[:8])
@@ -469,8 +469,24 @@ func (c command) search() error {
 	c.printAll(hits, project)
 	if found.Relevant > len(hits) {
 		fmt.Fprintln(c.env.Stdout, "\n"+moreRelevant(found.Relevant, len(hits), kind))
+		for _, h := range found.Left {
+			fmt.Fprintf(c.env.Stdout, "  %s %s · %s\n", store.FormatID(h.ID), h.Kind, firstLine(h.Content, 60))
+		}
+		if len(found.Left) > 0 {
+			fmt.Fprintln(c.env.Stdout, "  (not shown; `memory show <id>` opens one)")
+		}
 	}
 	return nil
+}
+
+// firstLine is the start of a memory's text, one line and at most max runes,
+// enough to tell whether a memory left out of a search is worth opening.
+func firstLine(text string, max int) string {
+	line := strings.Join(strings.Fields(text), " ")
+	if r := []rune(line); len(r) > max {
+		return string(r[:max]) + "…"
+	}
+	return line
 }
 
 // moreRelevant is the last line of a search that left relevant results out: how

@@ -165,3 +165,17 @@ func TestCommandLogRecordsAgentAndHashedSession(t *testing.T) {
 		t.Fatalf("metadata: agent=%q session=%q workspace=%q cwd=%q", agent, session, workspace, r.cwd)
 	}
 }
+
+// Claude Code names its session in CLAUDE_CODE_SESSION_ID; without it the log
+// could not tell one Claude session from another.
+func TestCommandLogHashesClaudeCodeSessionID(t *testing.T) {
+	got := sessionHash(func(k string) string {
+		if k == "CLAUDE_CODE_SESSION_ID" {
+			return "raw-claude-session"
+		}
+		return ""
+	})
+	if got == "" || got == "raw-claude-session" || len(got) != 16 {
+		t.Fatalf("session hash: %q", got)
+	}
+}
