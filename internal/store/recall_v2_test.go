@@ -65,7 +65,7 @@ func TestSupersedeKeepsAnExactIdentifierKeyword(t *testing.T) {
 	old := write(t, s, Draft{Content: "gate provider 读 GATE_API_KEY", Kind: KindFact,
 		Keywords: []string{"GATE_API_KEY", "provider"}})
 	fresh := write(t, s, Draft{Content: "gate provider 改用 bearer token", Keywords: []string{"provider", "token"},
-		Supersedes: &old.ID})
+		Supersedes: []int64{old.ID}})
 	if !slices.Contains(fresh.Keywords, "GATE_API_KEY") {
 		t.Fatalf("identifier keyword was lost: %v", fresh.Keywords)
 	}

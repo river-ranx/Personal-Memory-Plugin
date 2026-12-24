@@ -103,8 +103,9 @@ type Draft struct {
 	// is never inherited from a memory this one supersedes: new text has its own
 	// source, and one left unsaid is unknown, not the old one's.
 	Source string
-	// Supersedes is the active memory this one replaces.
-	Supersedes *int64
+	// Supersedes are the active memories this one replaces. Where they differ
+	// in kind or project, the first is the one inherited from.
+	Supersedes []int64
 }
 
 // ErrInvalid is a draft the store refuses; its text says why, in words
@@ -118,21 +119,24 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
 
-// inherit fills what d leaves out from the memory it replaces: a rule that is
+// inherit fills what d leaves out from the memories it replaces: a rule that is
 // reworded stays a rule, found by the words it was found by.
-func (d Draft) inherit(old Record) Draft {
+func (d Draft) inherit(olds []Record) Draft {
+	first := olds[0]
 	if d.Kind == "" {
-		d.Kind = old.Kind
+		d.Kind = first.Kind
 	}
 	// New aliases are kept first, then the old ones that still add a way to
 	// find the memory. A rewording must not silently lose an exact identifier
 	// such as GATE_API_KEY just because the new text names other words.
-	d.Keywords = mergeKeywords(d.Keywords, old.Keywords)
+	for _, old := range olds {
+		d.Keywords = mergeKeywords(d.Keywords, old.Keywords)
+	}
 	// A memory rewritten from elsewhere keeps the project it belonged to: the
 	// working directory a command happens to run in says nothing about where
 	// the memory applies.
 	if d.Project == nil && !d.Global {
-		d.Project = old.Project
+		d.Project = first.Project
 	}
 	return d
 }
@@ -204,11 +208,16 @@ func CleanKeywords(keywords []string) (kept, dropped []string) {
 
 // supersededBy is SQL for the newest memory in use that replaced this one, on
 // a row of memories aliased m; NULL if none. Only the new memory says what it
-// replaced (its supersedes, set once), and it only counts while it is active:
+// replaced (see the replacements view), and it only counts while it is active:
 // delete it, or archive it, and the old one is current again; restore it, and
 // the old one is replaced again. Nothing is kept on the old row, so nothing has
 // to be kept in step.
-const supersededBy = `(SELECT MAX(next.id) FROM memories next WHERE next.supersedes = m.id AND next.state = 'active')`
+//
+// Ordered and cut to one rather than MAX: over a view of two tables SQLite does
+// not push the condition into an aggregate, and would read the whole store for
+// every row asked about.
+const supersededBy = `(SELECT next.id FROM replacements r JOIN memories next ON next.id = r.new_id
+                        WHERE r.old_id = m.id AND next.state = 'active' ORDER BY next.id DESC LIMIT 1)`
 
 // replaced is SQL for "a memory in use replaced this one", on a row aliased m.
 const replaced = supersededBy + ` IS NOT NULL`

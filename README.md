@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 
 ```sh
 memory search 报销 流程 OA [--limit N]
-memory add "<一句话>" --kind rule|decision|preference|practice|fact [--keywords a,b,c] [--supersedes ID] [--global]
+memory add "<一句话>" --kind rule|decision|preference|practice|fact [--keywords a,b,c] [--source user|inferred|external] [--supersedes ID[,ID…]] [--global]
 memory edit <id> [--kind K] [--keywords a,b,c | --add-keywords a,b,c] [--content TEXT] [--global | --set-project DIR]   # 原地改，id 不变
 memory confirm <id…> [--outcome used|verified|contradicted] [--note N]
 memory show <id> | list [--kind K] [--archived] [--limit N] | audit [--days N]
@@ -96,10 +96,14 @@ memory --help | memory <命令> --help
 - 没有标题：正文就一句话、结果里整句显示，标题只会重复正文开头。早期的库打开时自动迁移：标题的词并入关键词，
   删掉该列并重建全文索引。
 - **重复**：和最接近的 5 条比词的 Jaccard 相似度，≥ 0.4 就不写，给出已有的那条和取代它的现成命令。
-- **取代**（`--supersedes ID`）：没写的类型继承旧的，新关键词与旧关键词合并。只有新记忆记着它取代了谁；
-  新的在用时旧的不返回，新的被归档或删除，旧的立刻重新可用。
-- **确认**（`confirm`）：同一条记忆、同一种结果，一天只算一次。自上次被反驳以来（不论隔多久）在三个不同的日子
-  核对过，才标为 `verified`；被反驳一次就撤销，之后重新累计。
+- **取代**（`--supersedes ID`，可以一条顶多条：`--supersedes 12,15,18`）：没写的类型继承旧的（多条时按第一个，项目也是），
+  新关键词与旧关键词合并。只有新记忆记着它取代了谁；新的在用时旧的不返回，新的被归档或删除，旧的立刻重新可用。
+  其中任何一条已归档或已被取代，整次写入都不做。
+- **来源提示**：没带 `--source` 照存，回执里提醒补上。
+- **确认**（`confirm`）：同一条记忆、同一种结果，一天只算一次；被相反的结果回应过的不算重复（反驳之后当天核实
+  照样生效，反过来也一样）。自上次被反驳以来（不论隔多久）在三个不同的日子核对过，才标为 `verified`；被反驳一次就撤销，
+  之后重新累计。核对过但还不到 `verified` 的，头部标 `checked <日期>`。
+- **反驳不过期**：`contradicted` 标记和降权一直在，直到之后重新核实，或这条被取代。已修好、已废弃而没有新说法可写的，用 `archive`。
 
 ## 搜索
 
@@ -109,9 +113,12 @@ memory --help | memory <命令> --help
 - 切词前先归一：全角转半角（`ＣＩ` = `ci`）、半角片假名转全角、平假名当片假名（`らーめん` = `ラーメン`）、
   组合形和分解形统一。简体和繁体不互转。
 - 打分：FTS5 的 bm25（关键词 2、正文 1），精确标识符单独优先；同项目/global 先于其他项目，
-  再乘使用次数、核对、反驳几个因子；衰减从最近一次真实使用或核对算起，90 天减半，最低三成。
+  再乘使用次数、核对、反驳几个因子（使用和核对的权重都是 0.4，一次使用 ×1.28，低于同项目的 ×1.5）；
+  衰减从最近一次真实使用或核对算起，90 天减半，最低三成。
 - 四个以上概念的查询至少要命中两个概念；单词查询仍可用，但 `GATE_API_KEY` 这类标识符先走整串匹配。
 - 被取代的、已归档的不返回。活跃记忆 ≥ 30 条时，只靠一个无关词沾边的结果（弱于最佳的 10%）会被裁掉。
+- `--limit` 之外的，要达到最佳匹配的 40% 才算进「还有 N 条相关」并列出；返回的结果不受这道线影响。这个值是回放
+  一个月的检索日志定的：直接抬高 10% 那道线会丢掉后来实际用到的结果。
 - 「被搜到」只作为曝光记录（每条每天最多记一次），不延长衰减，也不算使用；使用次数只算 Agent 用 `confirm` 报告的。
   所以一条记忆不会因为常被搜出来就自己越排越前。
 - 记「被搜到」是记账，失败（库只读、写锁被占过了等待时限）不影响答案：搜到的照常返回。
@@ -121,11 +128,12 @@ memory --help | memory <命令> --help
 
 ## 存储
 
-一个 SQLite 文件，四张表。建表只在 `PRAGMA user_version` 低于代码里的 `schemaVersion` 时做一次，
+一个 SQLite 文件，五张表和一个视图。建表只在 `PRAGMA user_version` 低于代码里的 `schemaVersion` 时做一次，
 已是最新的库打开时不写任何东西（搜索因此能在写不了的目录里启动，多个读命令也不再为一个写锁排队）。
 
 **迁移**：每个迁移都是一个幂等的小函数，先在事务外看列在不在，要改才开写事务，事务里再看一次（两个进程可能同时打开旧库）：
-去掉早期的标题列（`dropTitles`，见「写入」）；加 `memories.source`（`addSource`，v4）。旧记忆的 `source` 是 NULL，表示
+去掉早期的标题列（`dropTitles`，见「写入」）；加 `memories.source`（`addSource`，v4）；v7 加 `also_supersedes`、
+`replacements` 和 `command_log.left_ids`。旧记忆的 `source` 是 NULL，表示
 「来源未知」，不会替它们猜一个。什么时候迁移：
 
 - **任何能写的命令打开库时**，也就是升级后的第一条命令（包括只读的 `search`/`show`/`list`，它们先按可写打开）自动迁移，
@@ -139,7 +147,9 @@ memory --help | memory <命令> --help
 
 ### 表
 
-- `memories`：记忆本身；`supersedes` 指向它取代的那条，写入后不再改；`source` 是内容的来源 `user | inferred | external`，
+- `also_supersedes`：一条记忆取代多条时，第一条记在 `memories.supersedes`，其余记在这里（旧版程序仍读得了原来那一列，
+  但看不到这张表，会把这些当作仍在用）。视图 `replacements` 把两处合成一份「谁取代了谁」，程序只从它查。
+- `memories`：记忆本身；`supersedes` 指向它取代的那条（多条时的第一条），写入后不再改；`source` 是内容的来源 `user | inferred | external`，
   为 NULL 表示没说过。`memory add/edit --source` 写它，头部只对 `inferred` 标出来（推断的不是用户的话），其余不算异常；
   `--json` 有就带上。改写（`--supersedes`）不继承旧的 `source`：新正文有它自己的来源。
 - `memory_events`：每条记忆怎么被用的——被搜到、用过、核对过、被反驳。使用次数和衰减只从 `used/verified` 算，
@@ -147,7 +157,8 @@ memory --help | memory <命令> --help
 - `command_log`：命令日志，每次 `memory` 命令跑完留一行——`at`、`command`（search/add/edit/confirm/show/list/audit/archive/restore/delete）、
   `project`、`query`（只有 search 有，是查询词）、`ids`（命令给的或返回的记忆 id，JSON 数组，只有 id、没有正文）、`ok`（0 表示
   被拒、重复、用法错误或出错），以及 `agent`、`session_hash`、`workspace_root`、`matched`、`relevant`、`outcome`、
-  `error_code`、`elapsed_ms` 等诊断字段。搜了没命中就是 `ids = '[]'` 且 `ok = 1` 的一行。日志只在 `dispatch` 里写一次，各命令不自己记；
+  `error_code`、`elapsed_ms` 等诊断字段。`left_ids` 是一次检索在超出 `--limit` 部分点名但没给正文的 id，用来分清之后的
+  `show` 是不是从那份清单里来的。搜了没命中就是 `ids = '[]'` 且 `ok = 1` 的一行。日志只在 `dispatch` 里写一次，各命令不自己记；
   每个 store 操作把经手的 id 记到当前命令名下，所以不会漏。删掉的记忆 id 仍留在日志里（id 不复用）。参数打错、在打开库之前就
   被拒的命令不记；只读打开的库（沙箱）不写。日志不参与排序；原始查询 90 天后清空，整行 365 天后删除。
   查某条记忆被哪些命令碰过：`SELECT c.* FROM command_log c, json_each(c.ids) j WHERE j.value = 12`。

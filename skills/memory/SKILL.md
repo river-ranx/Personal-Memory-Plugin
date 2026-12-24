@@ -20,7 +20,7 @@ description: >
 
 ```sh
 memory search 报销 流程 OA              # 查：几个具体的词，中英文都行
-memory add "一句话" --kind rule --keywords 别名,english   # 记；--kind 必填，--keywords 写正文里没有的词；换到哪个项目都成立的（账号权限、工具脾气）加 --global，见 add --help
+memory add "一句话" --kind rule --keywords 别名,english --source user   # 记；--kind 必填，--source 写明来源（user/inferred/external），--keywords 写正文里没有的词；换到哪个项目都成立的（账号权限、工具脾气）加 --global，见 add --help
 memory add - --kind practice <<'TEXT'   # 正文长、带引号或反引号时，从标准输入读
 多行正文
 TEXT
@@ -62,9 +62,9 @@ id 是数字，写 `12` 或 `#12`；任何命令加 `--json` 得到 JSON。
 | `practice` | 可复用的做法 | 参考步骤 |
 | `fact` | 写下时是什么样 | 可能过时：看写入时间，久了先核实 |
 | `may be out of date` | 90 天以前写的 fact | 当它是线索，先核实再用 |
-| `verified` | 在几个不同的日子核对过 | 更可信，但不是保证 |
+| `verified` / `checked 2026-11-19` | 在几个不同的日子核对过 / 那天核对过一次 | 更可信，但不是保证 |
 | `inferred` | 写的人推断的，不是用户说的 | 当线索，别当用户的意愿；有用户当下的话就以它为准 |
-| `contradicted 2x` | 被反驳过 | 先核实，不要直接信 |
+| `contradicted 2x` | 被反驳过，之后还没有重新核实 | 先核实，不要直接信；核实它是对的就 `confirm --outcome verified` |
 | `unused for 90+ days` | 三个月没人用到 | 多核实一下 |
 | 一个目录路径 | 来自别的项目 | 想想适不适用于当前项目 |
 | `superseded by #13` / `archived` | 只在 list / show 里出现 | 以新的为准 |
@@ -138,13 +138,13 @@ memory add "发版只走 release 分支，因为 main 不触发签名流水线" 
 
 ```sh
 memory add "访谈稿统一由课题组自己转录，不再外包" --supersedes 12   # 知道现在是什么样：写新的，旧的从此不再被查到
-memory confirm 12 --outcome contradicted --note "…"   # 只知道它不对了
+memory archive 12                                     # 已修好、已废弃，没有新说法可写：不再查到它
+memory confirm 12 --outcome contradicted --note "…"   # 只知道它不对了；标记一直在，直到重新核实或被取代
 memory edit 12 --kind preference                      # 只是类型写错了：原地改
 ```
 
-取代时只写新正文，旧的类型和项目会继承，旧关键词会与新关键词合并，旧的精确标识符不会因为新正文换了说法而丢掉。新的被删除或归档，旧的重新可用。只是写错了（类型、关键词、错字）
+取代时只写新正文（一条顶掉好几条写 `--supersedes 12,15`），旧的类型和项目（多条时按第一个）会继承，旧关键词会与新关键词合并，旧的精确标识符不会因为新正文换了说法而丢掉。新的被删除或归档，旧的重新可用。只是写错了（类型、关键词、错字）
 别用 `--supersedes`（会换 id、改成今天）：用 `memory edit <id> --kind … --keywords … --content …` 原地改，
 id、历史、时间、项目都不变。
-
 排序：关键词里的命中比正文重；精确标识符先匹配；这个项目（当前目录、它的上级和子目录）和 global 的排在前面，别的项目的结果只填剩余位置；
 被你确认用过、核对过的排前，被反驳的、很久没用到的往后；只是被搜到不会延长衰减；被新记忆取代的、已归档的不返回。

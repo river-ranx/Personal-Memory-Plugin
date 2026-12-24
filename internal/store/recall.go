@@ -35,6 +35,16 @@ const (
 	weakMatchCorpus = 30
 )
 
+// beyondMatch is how much of the best match's strength a candidate past the
+// limit needs to be counted as relevant and named. It is stricter than
+// [weakMatch], which decides what is returned: with that one alone three
+// searches in four ended in a note of a dozen or more left out. Set by
+// replaying a month of logged searches: raising [weakMatch] instead lost
+// results that were then used, while this leaves what is returned as it was.
+// Past it the list is still read — agents opened memories from it — so it is
+// not set higher.
+const beyondMatch = 0.4
+
 // bm25 weights per column of memories_fts: memory_id, keywords, body. A
 // keyword was given as a way to find the memory, so it says more about what
 // the memory is than a word of the text in passing.
@@ -48,14 +58,25 @@ type Hit struct {
 	Decay float64
 	Counts
 	tier int
+	// strength is its match as a part of the best one's: 1 for the best and
+	// for an exact identifier.
+	strength float64
 }
 
-// Counts are a memory's events over the stats window, when it was last relied
-// on, and when it was last returned.
+// Counts are a memory's events over the stats window, the contradictions that
+// still stand, when it was last relied on and checked, and when it was last
+// returned.
 type Counts struct {
 	// Uses are the agents' reports that it was used or verified; a return
 	// from a search is not one.
-	Uses, Verified, Contradicted int
+	Uses, Verified int
+	// Contradicted is every contradiction since the last verification, over
+	// the whole history, not the window: it stands until the memory is checked
+	// again or replaced.
+	Contradicted int
+	// LastVerified is the last time it was checked against its source, Unix
+	// seconds; nil if never.
+	LastVerified *uint64
 	// LastUsed is the last time it was used or verified, Unix seconds; nil if
 	// never. Decay runs from it. A search hit is kept separately in
 	// LastReturned and does not keep a memory alive.
@@ -91,13 +112,14 @@ func (s *Store) SearchKind(query string, project *string, kind string, limit int
 //
 // Matched counts every memory that shares any one word with the query, so a
 // word found in half the store makes it huge; it is a fact about the query, not
-// a number of results that were left out. Relevant is what is left after the
-// weak matches are cut (see [weakMatch]), capped at [candidateLimit]: it is the
-// number a caller that shows fewer says, since a limit that silently drops
-// results looks like a memory that is not there, and a count that is mostly
-// noise teaches an agent to ignore the note.
+// a number of results that were left out. Relevant is the ones returned and
+// those past the limit that match well enough to be worth opening (see
+// [beyondMatch]), capped at [candidateLimit]: it is the number a caller that
+// shows fewer says, since a limit that silently drops results looks like a
+// memory that is not there, and a count that is mostly noise teaches an agent to
+// ignore the note.
 //
-// Left is the first few relevant memories the limit cut, best first, so a
+// Left is the first few of those past the limit, best first, so a
 // caller can name them (id and a line of text) and the agent can open one with
 // `show` instead of guessing a narrower query.
 type Found struct {
@@ -318,7 +340,13 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 			UsesAway:     allAway[c.ID].Uses,
 			VerifiedAway: allAway[c.ID].Verified,
 		})
-		hits = append(hits, Hit{Record: c.Record, Score: score, Decay: Decay(days), Counts: counts, tier: tier})
+		// In a store too small for bm25 to tell words apart every match is
+		// as good as the best, as for [weakMatch].
+		strength := 1.0
+		if corpus >= weakMatchCorpus && !c.exact && c.hasBM25 && best < 0 {
+			strength = c.bm25 / best
+		}
+		hits = append(hits, Hit{Record: c.Record, Score: score, Decay: Decay(days), Counts: counts, tier: tier, strength: strength})
 	}
 	slices.SortStableFunc(hits, func(a, b Hit) int {
 		if a.tier != b.tier {
@@ -333,8 +361,15 @@ func (s *Store) recall(query string, project *string, kind string, limit int, no
 		return int(int64(b.CreatedAt) - int64(a.CreatedAt))
 	})
 	if len(hits) > limit {
-		left = hits[limit:min(len(hits), limit+maxLeft)]
+		var beyond []Hit
+		for _, h := range hits[limit:] {
+			if h.strength >= beyondMatch {
+				beyond = append(beyond, h)
+			}
+		}
 		hits = hits[:limit]
+		left = beyond[:min(len(beyond), maxLeft)]
+		relevant = min(limit+len(beyond), MaxCandidates)
 	}
 	return hits, left, matched, relevant, nil
 }
@@ -440,6 +475,10 @@ func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
 	}
 	window := int64(now) - statsWindowDays*86400
 	args := []any{window, HistoryVerified, HistoryContradicted, HistoryHit}
+	// standing is a contradiction no verification has answered since; in order
+	// of report, since both may fall in one second.
+	const standing = `e.kind = ?3 AND e.id > COALESCE((SELECT MAX(v.id) FROM memory_events v
+	                   WHERE v.memory_id = e.memory_id AND v.kind = ?2), 0)`
 	// marks adds values to the arguments and returns their placeholders.
 	marks := func(n int, value func(int) any) string {
 		out := make([]string, n)
@@ -455,10 +494,11 @@ func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
 	rows, err := q.Query(`SELECT memory_id,
               COALESCE(SUM(CASE WHEN at >= ?1 AND `+isUse+` THEN 1 ELSE 0 END), 0),
               COALESCE(SUM(CASE WHEN at >= ?1 AND kind = ?2 THEN 1 ELSE 0 END), 0),
-              COALESCE(SUM(CASE WHEN at >= ?1 AND kind = ?3 THEN 1 ELSE 0 END), 0),
+              COALESCE(SUM(CASE WHEN `+standing+` THEN 1 ELSE 0 END), 0),
+              MAX(CASE WHEN kind = ?2 THEN at END),
               MAX(CASE WHEN `+isLive+` THEN at END),
               MAX(CASE WHEN kind = ?4 THEN at END)
-            FROM memory_events WHERE memory_id IN (`+inIDs+`)
+            FROM memory_events e WHERE memory_id IN (`+inIDs+`)
             GROUP BY memory_id`, args...)
 	if err != nil {
 		return nil, err
@@ -467,13 +507,14 @@ func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
 	for rows.Next() {
 		var (
 			id, uses, verified, contradicted int
-			lastUsed, lastReturned           sql.NullInt64
+			lastVerified, lastUsed           sql.NullInt64
+			lastReturned                     sql.NullInt64
 		)
-		if err := rows.Scan(&id, &uses, &verified, &contradicted, &lastUsed, &lastReturned); err != nil {
+		if err := rows.Scan(&id, &uses, &verified, &contradicted, &lastVerified, &lastUsed, &lastReturned); err != nil {
 			return nil, err
 		}
 		out[int64(id)] = Counts{
-			Uses: uses, Verified: verified, Contradicted: contradicted,
+			Uses: uses, Verified: verified, Contradicted: contradicted, LastVerified: optionalU64(lastVerified),
 			LastUsed: optionalU64(lastUsed), LastReturned: optionalU64(lastReturned),
 		}
 	}

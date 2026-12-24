@@ -40,7 +40,7 @@ func TestEachSignalMovesTheScoreTheWayLbMemDoes(t *testing.T) {
 	}{
 		{"same project", with(func(s *Signals) { s.Project = ProjectSame }), b * 1.5},
 		{"other project", with(func(s *Signals) { s.Project = ProjectOther }), b * 0.9},
-		{"used", with(func(s *Signals) { s.Uses = 3 }), b * (1 + math.Log(4))},
+		{"used", with(func(s *Signals) { s.Uses = 3 }), b * (1 + 0.4*math.Log(4))},
 		{"verified", with(func(s *Signals) { s.Verified = 2 }), b * (1 + 0.4*math.Log(3))},
 		{"contradicted", with(func(s *Signals) { s.Contradicted = 2 }), b / 2.2},
 		{"unused for 90 days", with(func(s *Signals) { s.DaysSinceUse = 90 }), b * 0.5},

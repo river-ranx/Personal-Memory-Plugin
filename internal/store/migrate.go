@@ -83,6 +83,7 @@ func addCommandLogColumns(db *sql.DB) error {
 		{"outcome", "TEXT NOT NULL DEFAULT ''"},
 		{"error_code", "TEXT NOT NULL DEFAULT ''"},
 		{"elapsed_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"left_ids", "TEXT NOT NULL DEFAULT '[]'"},
 	}
 	missing := false
 	for _, column := range columns {

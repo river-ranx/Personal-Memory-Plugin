@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -157,12 +158,12 @@ func TestKeywordsAreAddedAfterTheOnesAMemoryHas(t *testing.T) {
 func TestAMemoryKnowsWhatItReplacedAndWhetherThatIsCurrentAgain(t *testing.T) {
 	s := open(t)
 	old := write(t, s, Draft{Content: "访谈稿外包给供应商转录", Kind: KindDecision})
-	next := write(t, s, Draft{Content: "访谈稿统一由课题组自己转录，不再外包", Supersedes: &old.ID})
+	next := write(t, s, Draft{Content: "访谈稿统一由课题组自己转录，不再外包", Supersedes: []int64{old.ID}})
 
-	if id, ok, err := s.Replaces(next.ID); err != nil || !ok || id != old.ID {
-		t.Fatalf("replaces: %d %v %v", id, ok, err)
+	if ids, err := s.Replaces(next.ID); err != nil || !slices.Equal(ids, []int64{old.ID}) {
+		t.Fatalf("replaces: %v %v", ids, err)
 	}
-	if _, ok, _ := s.Replaces(old.ID); ok {
+	if ids, _ := s.Replaces(old.ID); len(ids) != 0 {
 		t.Fatal("a memory that replaced nothing replaces nothing")
 	}
 	if cur, _ := s.IsCurrent(old.ID); cur {

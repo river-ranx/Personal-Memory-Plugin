@@ -35,11 +35,11 @@ package hooks
 // was learned) and the way out when a record holds a lesson.
 const (
 	worth    = "用户的偏好和纠正、定下的结论和决策（连同理由）、概念和口径的界定、资料来源可不可靠及出处、试过不行的思路及原因、人和组织的背景与约定"
-	notWorth = "只说发生了什么、没说学到了什么的流水账（做了什么、进展到哪、发给了谁、开了什么会、已修好已完成；里面有教训就只记教训），没做完的事、待办、进度（这些会过期），一次性的统计和排查经过（只留结论和依据），以及原文、文件里随时查得到的内容（具体数值、实现细节）"
+	notWorth = "只说发生了什么、没说学到了什么的流水账（做了什么、进展到哪、发给了谁、开了什么会、已修好已完成；里面有教训就只记教训），没做完的事、待办、进度（会过期），一次性的统计和排查经过（只留结论和依据），以及原文、文件里随时查得到的内容（具体数值、实现细节）"
 )
 
-// write is the command a write takes, and kinds, keywords and example how to
-// fill it — said in the prompt itself, on lines of their own: an agent writes
+// write is the command a write takes, and kinds, keywords, evidence and example
+// how to fill it — said in the prompt itself, on lines of their own: an agent writes
 // the command as the prompt shows it, and what was left to the skill and the
 // help was left out (a store of facts with no keywords, the person's
 // preferences among them). The kind is chosen by how a later session should
@@ -47,7 +47,7 @@ const (
 // every word of the text is searchable already. The example shows both, in
 // words of no one trade.
 const (
-	write    = "`memory add \"<一句话>\" --kind <类型> --keywords <词,词>`"
+	write    = "`memory add \"<一句话>\" --kind <类型> --keywords <词,词> --source <来源>`"
 	kinds    = "--kind 必填，按以后怎么用它选：rule 长期约束，适用时照做，但服从用户当下的话（技术上的坑算 practice）｜decision 定下的选择及理由｜preference 用户的习惯、口味和纠正｜practice 可复用的做法、绕坑办法｜fact 事情现在的样子（会过时）"
 	keywords = "--keywords 写正文里没有、以后可能拿来搜的词：同义词、另一种语言的叫法、缩写"
 	evidence = "有依据才写：没验证的猜测不记；一次性的选择别写成长期偏好。来源：用户明说的加 `--source user`，你推断的加 `--source inferred`，拿不准按 inferred，别把推断写成用户的话"
@@ -85,7 +85,7 @@ const workingDirectoryNote = "本会话的工作目录是 %s；写记忆时加 -
 // confirm.
 func questions(turn string) string {
 	return `- ` + turn + `有没有换一个新会话还用得上的东西？按开头 [Memory] 说的标准：记学到了什么，不记发生了什么。有就写：写前先 ` + "`memory search`" + ` 看同一件事是否已有记忆（查重，不是第二问的确认），有就用 ` + "`--supersedes <id>`" + ` 取代或 ` + "`memory edit <id>`" + ` 改，不要新开一条；没有就 ` + write + `，一条只讲一件事、不超过两句；用户要你记住的，一定记。只是解释、查阅，或照指令办完且一切顺利——用户没纠正、没拍板、也没遇到意外——就不记；排查出根因、试出可行做法不算顺利，要记。
-- ` + turn + `靠 ` + "`memory search`" + ` 查到的记忆作答了吗？用到且没发现问题就 ` + "`memory confirm <id>`" + `；只有真核实过（对照原文、数据或用户当下确认）才加 ` + "`--outcome verified`" + `，只是用过不算核实；内容错了：知道现状就 ` + "`memory add \"…\" --supersedes <id>`" + `，只知道不对就 ` + "`memory confirm <id> --outcome contradicted --note \"…\"`" + `；只是类型写错就 ` + "`memory edit <id> --kind <类型>`" + `（id 不变）。没用到就跳过，不要为此再去查。`
+- ` + turn + `靠 ` + "`memory search`" + ` 查到的记忆作答了吗？用到且没发现问题就 ` + "`memory confirm <id>`" + `；只有真核实过（对照原文、数据或用户当下确认）才加 ` + "`--outcome verified`" + `，只是用过不算核实；内容错了：知道现状就 ` + "`memory add \"…\" --supersedes <id>`" + `（多条用逗号连），已修好或废弃、没新说法就 ` + "`memory archive <id>`" + `，只知道不对就 ` + "`memory confirm <id> --outcome contradicted --note \"…\"`" + `；只是类型写错就 ` + "`memory edit <id> --kind <类型>`" + `（id 不变）。没用到就跳过，不要为此再去查。`
 }
 
 // LastTurn comes with the person's next message (Claude Code, Codex): look

@@ -41,6 +41,10 @@ type CommandRun struct {
 	Kind  string
 	// Matched and Relevant are the raw and strong-match counts of a search.
 	Matched, Relevant int
+	// Left are the memories a search named past its limit without showing
+	// them, kept apart from the ids it returned: it is how a later `show` of
+	// one can be told from a number found elsewhere.
+	Left []int64
 	// Outcome and ErrorCode are stable, low-cardinality diagnostics.
 	Outcome, ErrorCode string
 	// ElapsedMS is the command's wall-clock duration.
@@ -75,16 +79,24 @@ func (s *Store) LogCommand(run CommandRun) error {
 	if err != nil {
 		return err
 	}
+	left := run.Left
+	if left == nil {
+		left = []int64{}
+	}
+	encodedLeft, err := json.Marshal(left)
+	if err != nil {
+		return err
+	}
 	ok := 0
 	if run.OK {
 		ok = 1
 	}
 	_, err = s.db.Exec(`INSERT INTO command_log
 		(at, command, project, query, ids, ok, agent, session_hash, workspace_root,
-		 scope, limit_n, kind, matched, relevant, outcome, error_code, elapsed_ms)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)`,
+		 scope, limit_n, kind, matched, relevant, outcome, error_code, elapsed_ms, left_ids)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)`,
 		clampI64(s.now()), run.Command, run.Project, nullIfEmpty(run.Query), string(encoded), ok,
 		run.Agent, run.SessionHash, nullIfEmpty(run.WorkspaceRoot), run.Scope, run.Limit,
-		run.Kind, run.Matched, run.Relevant, run.Outcome, run.ErrorCode, run.ElapsedMS)
+		run.Kind, run.Matched, run.Relevant, run.Outcome, run.ErrorCode, run.ElapsedMS, string(encodedLeft))
 	return err
 }

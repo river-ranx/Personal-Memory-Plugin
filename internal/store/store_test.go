@@ -546,7 +546,7 @@ func TestTheSourceIsEditedInPlaceAndNotInherited(t *testing.T) {
 	if _, err := s.Update(a.ID, Edit{Source: "guess"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("an unknown source: %v", err)
 	}
-	b := write(t, s, Draft{Content: "回归确认是缓存没清，清掉后恢复", Supersedes: &a.ID})
+	b := write(t, s, Draft{Content: "回归确认是缓存没清，清掉后恢复", Supersedes: []int64{a.ID}})
 	if b.Source != "" || b.Kind != KindPractice {
 		t.Fatalf("a rewrite: source %q kind %q: the source is not inherited, the kind is", b.Source, b.Kind)
 	}

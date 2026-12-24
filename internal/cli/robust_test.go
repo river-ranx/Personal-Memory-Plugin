@@ -96,7 +96,7 @@ func TestAnAddNamesNumbersAndStatusesButStoresThem(t *testing.T) {
 		t.Fatalf("a hinted memory was not stored: %q", out)
 	}
 	// A lesson draws none; JSON carries them as data.
-	if _, out := r.memory("", "add", "城镇化率一律用常住口径，因为 2018 年以前的户籍口径和之后不可比", "--kind", "decision"); out != "Stored #3.\n" {
+	if _, out := r.memory("", "add", "城镇化率一律用常住口径，因为 2018 年以前的户籍口径和之后不可比", "--kind", "decision", "--source", "user"); out != "Stored #3.\n" {
 		t.Fatalf("a lesson drew a note: %q", out)
 	}
 	_, out = r.memory("", "add", "弹窗 664、520、560、500、28、30、12 都要对齐", "--kind", "practice", "--json")
@@ -120,7 +120,7 @@ func TestReplacingAMemoryJustWrittenPointsToEdit(t *testing.T) {
 	}
 
 	r.age(2 * 3600)
-	_, out = r.memory("", "add", "VibeClub 重传后每次都要核对 accessLevel", "--supersedes", "3")
+	_, out = r.memory("", "add", "VibeClub 重传后每次都要核对 accessLevel", "--supersedes", "3", "--source", "inferred")
 	if out != "Stored #4.\n" {
 		t.Fatalf("an old memory replaced drew a note: %q", out)
 	}

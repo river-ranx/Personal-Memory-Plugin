@@ -38,9 +38,7 @@ const promoteVerifiedN = 3
 // path skips them. A draft too short to say anything is an [ErrRefused], a
 // repeat a *[Duplicate]; either way nothing is stored.
 func (s *Store) Write(d Draft) (Record, error) {
-	if d.Supersedes != nil {
-		s.touch(*d.Supersedes)
-	}
+	s.touch(d.Supersedes...)
 	var id int64
 	err := s.inTx(func(tx *sql.Tx) error {
 		var err error
@@ -68,9 +66,10 @@ func (s *Store) touchRepeated(err error) {
 
 // insert is [Store.Write] inside a transaction the caller owns.
 func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
-	replacedText := ""
-	if d.Supersedes != nil {
-		old, err := load(tx, *d.Supersedes)
+	var olds []Record
+	d.Supersedes = uniqueIDs(d.Supersedes)
+	for _, oldID := range d.Supersedes {
+		old, err := load(tx, oldID)
 		if err != nil {
 			return 0, err
 		}
@@ -80,10 +79,12 @@ func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
 		if old.SupersededBy != nil {
 			return 0, invalid("%s was replaced by %s: supersede %s instead", FormatID(old.ID), FormatID(*old.SupersededBy), FormatID(*old.SupersededBy))
 		}
-		// An agent rewording a memory says the new text; what it was, and
-		// the words it was found by, carry over.
-		d = d.inherit(old)
-		replacedText = old.Content
+		olds = append(olds, old)
+	}
+	// An agent rewording a memory says the new text; what it was, and the
+	// words it was found by, carry over.
+	if len(olds) > 0 {
+		d = d.inherit(olds)
 	}
 	d, err := d.normalize()
 	if err != nil {
@@ -93,14 +94,16 @@ func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
 	// something else about the memory — its kind, keywords or project — which an
 	// edit does in place; a second row of the same words only leaves the old one
 	// behind in the table, for whatever reads it directly.
-	if d.Supersedes != nil && d.Content == replacedText {
-		return 0, invalid("the text is the same as %s's: superseding is for text that has changed. To change its kind, keywords or project use `memory edit %d` (--kind, --keywords, --set-project, --global)",
-			FormatID(*d.Supersedes), *d.Supersedes)
+	for _, old := range olds {
+		if d.Content == old.Content {
+			return 0, invalid("the text is the same as %s's: superseding is for text that has changed. To change its kind, keywords or project use `memory edit %d` (--kind, --keywords, --set-project, --global)",
+				FormatID(old.ID), old.ID)
+		}
 	}
 	if err := screen(d); err != nil {
 		return 0, err
 	}
-	if d.Supersedes == nil {
+	if len(olds) == 0 {
 		existing, err := duplicates(tx, d)
 		if err != nil {
 			return 0, err
@@ -109,11 +112,15 @@ func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
 			return 0, &Duplicate{Existing: existing}
 		}
 	}
+	var first *int64
+	if len(olds) > 0 {
+		first = &olds[0].ID
+	}
 	res, err := tx.Exec(`INSERT INTO memories
                  (content, kind, keywords, confidence, project, supersedes, state, created_at, source)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8)`,
 		d.Content, d.Kind, strings.Join(d.Keywords, " "),
-		ConfidenceObserved, d.Project, intArg(d.Supersedes), clampI64(now), nullIfEmpty(d.Source),
+		ConfidenceObserved, d.Project, intArg(first), clampI64(now), nullIfEmpty(d.Source),
 	)
 	if err != nil {
 		return 0, err
@@ -122,7 +129,23 @@ func insert(tx *sql.Tx, d Draft, now uint64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	for i := 1; i < len(olds); i++ {
+		if _, err := tx.Exec("INSERT INTO also_supersedes (memory_id, old_id) VALUES (?1, ?2)", id, olds[i].ID); err != nil {
+			return 0, err
+		}
+	}
 	return id, index(tx, id, d.Keywords, d.Content)
+}
+
+// uniqueIDs is ids once each, in the order first given.
+func uniqueIDs(ids []int64) []int64 {
+	var out []int64
+	for _, id := range ids {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // SetArchived archives or restores a memory. Archived, it is never retrieved.
@@ -146,14 +169,22 @@ func (s *Store) SetArchived(id int64, archived bool) error {
 	return nil
 }
 
-// Replaces is the memory id was written to replace, if any.
-func (s *Store) Replaces(id int64) (int64, bool, error) {
-	var old sql.NullInt64
-	err := s.db.QueryRow("SELECT supersedes FROM memories WHERE id = ?1", id).Scan(&old)
-	if err != nil || !old.Valid {
-		return 0, false, nil
+// Replaces is the memories id was written to replace; none for most.
+func (s *Store) Replaces(id int64) ([]int64, error) {
+	rows, err := s.db.Query("SELECT old_id FROM replacements WHERE new_id = ?1 ORDER BY old_id", id)
+	if err != nil {
+		return nil, err
 	}
-	return old.Int64, true, nil
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var old int64
+		if err := rows.Scan(&old); err != nil {
+			return nil, err
+		}
+		out = append(out, old)
+	}
+	return out, rows.Err()
 }
 
 // IsCurrent is whether memory id is one a search returns: active, and not
@@ -178,6 +209,9 @@ func (s *Store) Delete(id int64) error {
 			return err
 		}
 		if _, err := tx.Exec("DELETE FROM memory_events WHERE memory_id = ?1", id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM also_supersedes WHERE memory_id = ?1 OR old_id = ?1", id); err != nil {
 			return err
 		}
 		_, err := tx.Exec("DELETE FROM memories WHERE id = ?1", id)
@@ -297,7 +331,8 @@ type Confirmation struct {
 }
 
 // Confirm records outcome for each id and adjusts confidence: a
-// contradiction demotes a verified memory at once; three verifications — on
+// contradiction stands until a later verification and demotes a verified memory
+// at once; three verifications — on
 // three different days — since the last contradiction promote an observed one.
 // A memory is reported once a day per outcome (see [reportInterval]); a repeat
 // is noted in the result, not counted.
@@ -374,12 +409,20 @@ func (s *Store) ConfirmIn(project *string, ids []int64, outcome Outcome, note st
 // sitting: the counts weigh days of use, not calls.
 const reportInterval = 86400
 
-// reported is whether memory id already has an event of kind in the last day.
+// opposite is the report that answers another: a verification takes a
+// contradiction back, and a contradiction a verification.
+var opposite = map[string]string{HistoryVerified: HistoryContradicted, HistoryContradicted: HistoryVerified}
+
+// reported is whether memory id already has an event of kind in the last day
+// that still stands: one since answered by its opposite does not, or a memory
+// put right the day it was contradicted could not be cleared until the next.
 func reported(tx *sql.Tx, id int64, kind string, now uint64) (bool, error) {
 	var recent int
 	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM memory_events
-                                        WHERE memory_id = ?1 AND kind = ?2 AND at > ?3)`,
-		id, kind, int64(now)-reportInterval).Scan(&recent)
+                                        WHERE memory_id = ?1 AND kind = ?2 AND at > ?3
+                                          AND id > COALESCE((SELECT MAX(id) FROM memory_events
+                                                              WHERE memory_id = ?1 AND kind = ?4), 0))`,
+		id, kind, int64(now)-reportInterval, opposite[kind]).Scan(&recent)
 	return recent == 1, err
 }
 

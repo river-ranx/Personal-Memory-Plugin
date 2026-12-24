@@ -446,7 +446,7 @@ func TestALongTextIsStoredWithARemark(t *testing.T) {
 	if !strings.Contains(out, `"tooLong":`) {
 		t.Fatalf("json: %q", out)
 	}
-	if code, out := r.memory("", "add", "签名由 CI 完成，本机不再有签名证书", "--kind", "fact", "--keywords", "codesign"); code != 0 || out != "Stored #3.\n" {
+	if code, out := r.memory("", "add", "签名由 CI 完成，本机不再有签名证书", "--kind", "fact", "--keywords", "codesign", "--source", "user"); code != 0 || out != "Stored #3.\n" {
 		t.Fatalf("a short text gets no remark: %d %q", code, out)
 	}
 }

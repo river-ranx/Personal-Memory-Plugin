@@ -20,7 +20,7 @@ func oldDatabase(t *testing.T) (path string, first, second Record) {
 		t.Fatal(err)
 	}
 	first = write(t, s, Draft{Content: "发版只走 release 分支", Kind: KindRule, Keywords: []string{"上线"}})
-	second = write(t, s, Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Supersedes: &first.ID})
+	second = write(t, s, Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Supersedes: []int64{first.ID}})
 	if _, err := s.Confirm([]int64{second.ID}, OutcomeUsed, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestVersion5RepairsDroppedIdentifierKeywords(t *testing.T) {
 	old := write(t, s, Draft{Content: "gate provider 读 GATE_API_KEY", Kind: KindFact,
 		Keywords: []string{"GATE_API_KEY", "provider"}})
 	fresh := write(t, s, Draft{Content: "gate provider 改用 bearer token", Keywords: []string{"provider", "token"},
-		Supersedes: &old.ID})
+		Supersedes: []int64{old.ID}})
 	if _, err := s.db.Exec(`UPDATE memories SET keywords = 'provider token' WHERE id = ?1`, fresh.ID); err != nil {
 		t.Fatal(err)
 	}

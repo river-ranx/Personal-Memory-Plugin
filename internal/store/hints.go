@@ -47,6 +47,11 @@ type Hint struct {
 	Text string
 }
 
+// NoSource is the hint for a memory written without saying where it came from,
+// which [WriteHints] cannot tell from the text. It is said, not refused, like
+// the others: a quarter of one store's recent writes left it out.
+var NoSource = Hint{"noSource", "No --source was given, so a later session cannot tell the person's word from your inference: `memory edit <id> --source user|inferred|external`."}
+
 // WriteHints is what is worth telling the agent about content, in a fixed
 // order; none for a text that is only a sentence or two of lesson.
 func WriteHints(content string) []Hint {

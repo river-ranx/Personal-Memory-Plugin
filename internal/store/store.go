@@ -136,7 +136,12 @@ func openReadOnly(path string) (*Store, error) {
 			last = err
 			continue
 		}
-		if err := db.QueryRow("SELECT COUNT(agent) FROM command_log").Scan(&n); err != nil {
+		if err := db.QueryRow("SELECT COUNT(left_ids) FROM command_log").Scan(&n); err != nil {
+			db.Close()
+			last = err
+			continue
+		}
+		if err := db.QueryRow("SELECT COUNT(old_id) FROM replacements").Scan(&n); err != nil {
 			db.Close()
 			last = err
 			continue
@@ -164,7 +169,9 @@ func now() uint64 { return uint64(max(time.Now().Unix(), 0)) }
 // see [addEventProject].
 // 6: command_log diagnostics and the keyword repair that keeps literal aliases
 // from disappearing when a memory is superseded; see [addCommandLogColumns].
-const schemaVersion = 6
+// 7: one memory can replace several (also_supersedes and the replacements
+// view), and command_log.left_ids, what a search named but did not show.
+const schemaVersion = 7
 
 // prepare brings a database to the current schema: creating what is missing
 // and upgrading what is old, and only when it is not already.
@@ -265,9 +272,10 @@ func (s *Store) Close() error { return s.db.Close() }
 // existing one changes nothing (but see [dropTitles]).
 const schema = `
 -- A memory's id is a number, 1, 2, 3…, never given again once used.
--- supersedes names the memory this one replaced, set once, when it is
--- written; whether a memory is replaced follows from the state of the ones
--- that name it (see replaced in record.go), so nothing is kept on the old row.
+-- supersedes names the memory this one replaced (the first, where it replaced
+-- several: see also_supersedes), set once, when it is written; whether a memory
+-- is replaced follows from the state of the ones that name it (see replaced in
+-- record.go), so nothing is kept on the old row.
 -- source is who the memory came from (user, inferred or external); NULL where
 -- that was never said, as in every memory written before the column existed.
 CREATE TABLE IF NOT EXISTS memories (
@@ -284,6 +292,22 @@ CREATE TABLE IF NOT EXISTS memories (
 );
 CREATE INDEX IF NOT EXISTS memories_by_state ON memories (state, created_at);
 CREATE INDEX IF NOT EXISTS memories_by_supersedes ON memories (supersedes);
+
+-- The memories one replaced beyond the first, which is on its row: a single
+-- column cannot hold several, and older builds still read that column.
+CREATE TABLE IF NOT EXISTS also_supersedes (
+	memory_id INTEGER NOT NULL,
+	old_id    INTEGER NOT NULL,
+	PRIMARY KEY (memory_id, old_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS also_supersedes_by_old ON also_supersedes (old_id);
+
+-- What replaced what, the two read as one: every question about it is asked
+-- here, so the first replaced and the rest cannot be treated differently.
+CREATE VIEW IF NOT EXISTS replacements (new_id, old_id) AS
+	SELECT id, supersedes FROM memories WHERE supersedes IS NOT NULL
+	UNION ALL
+	SELECT memory_id, old_id FROM also_supersedes;
 
 -- How each memory was used: returned to a search, relied on, verified,
 -- contradicted. Counts, the last use and decay are read from these.
@@ -320,7 +344,8 @@ CREATE TABLE IF NOT EXISTS command_log (
 	relevant       INTEGER NOT NULL DEFAULT 0,
 	outcome        TEXT NOT NULL DEFAULT '',
 	error_code     TEXT NOT NULL DEFAULT '',
-	elapsed_ms     INTEGER NOT NULL DEFAULT 0
+	elapsed_ms     INTEGER NOT NULL DEFAULT 0,
+	left_ids       TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS command_log_by_at ON command_log (at);
 CREATE INDEX IF NOT EXISTS command_log_by_command_at ON command_log (command, at);

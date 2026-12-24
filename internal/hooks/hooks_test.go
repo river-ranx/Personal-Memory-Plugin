@@ -329,19 +329,19 @@ func TestTheReviewsAskAndLetGo(t *testing.T) {
 		for _, want := range []string{write, "memory confirm", "--outcome verified", "--supersedes", "contradicted",
 			"用户要你记住的，一定记", "就不记", "没纠正、没拍板", "不要为此再去查", "不是用户",
 			"写前先 `memory search`", "查重，不是第二问的确认", "不要新开一条", "排查出根因、试出可行做法不算顺利，要记",
-			"用到且没发现问题就", "只是用过不算核实"} {
+			"用到且没发现问题就", "只是用过不算核实", "memory archive <id>", "--source <来源>"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("%s lacks %q:\n%s", name, want, text)
 			}
 		}
 		// A review comes with every turn, so it stays one sentence per question;
-		// 780 (LastTurn), 880 (Claude's additional current-turn reminder), or
-		// 720 (TurnEnd) characters is that with the three ways a
-		// memory can be wrong, the turns that need no write (and that a diagnosis
+		// 780 (LastTurn), 940 (Claude's additional current-turn reminder), or
+		// 750 (TurnEnd) characters is that with the four ways a
+		// memory can be wrong (archiving one that is simply over among them), the turns that need no write (and that a diagnosis
 		// or a way that worked out is not one), and the search before a write
 		// that keeps one topic from piling up, and the line that using a memory is
 		// not checking it.
-		limits := map[string]int{"LastTurn": 780, "ClaudeTurn": 880, "TurnEnd": 720}
+		limits := map[string]int{"LastTurn": 780, "ClaudeTurn": 940, "TurnEnd": 750}
 		if n := len([]rune(text)); n > limits[name] {
 			t.Fatalf("%s is %d characters: it comes with every turn", name, n)
 		}

@@ -13,7 +13,7 @@ func TestSupersedingKeepsWhatTheNewTextDoesNotSay(t *testing.T) {
 	s := open(t)
 	old := write(t, s, Draft{Content: "发版只走 release 分支，因为 main 不触发签名流水线", Kind: KindRule,
 		Keywords: []string{"发版", "release", "notarize"}})
-	fresh := write(t, s, Draft{Content: "发版只走 release 分支，main 已经配置了签名流水线", Supersedes: &old.ID})
+	fresh := write(t, s, Draft{Content: "发版只走 release 分支，main 已经配置了签名流水线", Supersedes: []int64{old.ID}})
 	if fresh.Kind != KindRule || strings.Join(fresh.Keywords, ",") != "发版,release,notarize" {
 		t.Fatalf("stored %+v", fresh)
 	}
@@ -24,12 +24,12 @@ func TestSupersedingKeepsWhatTheNewTextDoesNotSay(t *testing.T) {
 	// New words are kept first, and existing handles remain searchable unless
 	// the new text itself still contains them.
 	third := write(t, s, Draft{Content: "发版改走 main 分支，签名由 CI 自动完成", Kind: KindDecision,
-		Keywords: []string{"main"}, Supersedes: &fresh.ID})
+		Keywords: []string{"main"}, Supersedes: []int64{fresh.ID}})
 	if third.Kind != KindDecision || strings.Join(third.Keywords, ",") != "main,发版,release,notarize" {
 		t.Fatalf("stored %+v", third)
 	}
 	// Blank keywords say nothing either.
-	fourth := write(t, s, Draft{Content: "发版改走 main 分支，签名由 CI 自动完成并通知", Keywords: []string{" ", ""}, Supersedes: &third.ID})
+	fourth := write(t, s, Draft{Content: "发版改走 main 分支，签名由 CI 自动完成并通知", Keywords: []string{" ", ""}, Supersedes: []int64{third.ID}})
 	if strings.Join(fourth.Keywords, ",") != "main,发版,release,notarize" || fourth.Kind != KindDecision {
 		t.Fatalf("stored %+v", fourth)
 	}
@@ -41,7 +41,7 @@ func TestSupersedingKeepsWhatTheNewTextDoesNotSay(t *testing.T) {
 func TestWhatIsReplacedFollowsTheOneThatReplacedIt(t *testing.T) {
 	s := open(t)
 	old := write(t, s, Draft{Content: "迁移前先备份再执行，备份放在 backup 桶", Kind: KindRule})
-	fresh := write(t, s, Draft{Content: "迁移前先备份再执行，备份放在 backup 桶并保留七天", Supersedes: &old.ID})
+	fresh := write(t, s, Draft{Content: "迁移前先备份再执行，备份放在 backup 桶并保留七天", Supersedes: []int64{old.ID}})
 	only := func(want int64, when string) {
 		t.Helper()
 		hits, err := s.Search("迁移 备份", nil, 5)
@@ -75,7 +75,7 @@ func TestWhatIsReplacedFollowsTheOneThatReplacedIt(t *testing.T) {
 		t.Fatalf("after the delete: %+v %v", got.Record, err)
 	}
 	// It is current, so it can be replaced again, and is not a repeat's blocker.
-	again := write(t, s, Draft{Content: "迁移前先备份再执行，备份放在 backup 桶并保留三十天", Supersedes: &old.ID})
+	again := write(t, s, Draft{Content: "迁移前先备份再执行，备份放在 backup 桶并保留三十天", Supersedes: []int64{old.ID}})
 	only(again.ID, "replaced again")
 }
 
@@ -211,11 +211,11 @@ func TestAGlobalMemoryHasNoProject(t *testing.T) {
 	home := "/work/stats"
 	old := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号没有推送权限", Kind: KindPractice, Project: &home})
 
-	kept := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号对组织仓库没有推送权限，先切账号", Supersedes: &old.ID})
+	kept := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号对组织仓库没有推送权限，先切账号", Supersedes: []int64{old.ID}})
 	if kept.Project == nil || *kept.Project != home {
 		t.Fatalf("a rewrite should keep the project: %v", kept.Project)
 	}
-	global := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号对组织仓库没有推送权限，要先 gh auth switch", Supersedes: &kept.ID, Global: true})
+	global := write(t, s, Draft{Content: "本机 git 凭证走 gh，默认账号对组织仓库没有推送权限，要先 gh auth switch", Supersedes: []int64{kept.ID}, Global: true})
 	if global.Project != nil {
 		t.Fatalf("--global kept a project: %v", *global.Project)
 	}

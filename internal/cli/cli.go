@@ -173,7 +173,7 @@ func dispatch(args []string, env Env) error {
 			// in would look like the text was already given, and the words
 			// after --keywords of a command with the flags first would be
 			// swallowed as keywords instead of being the text.
-			args = append([]string{args[0]}, foldKeywordSpill(args[1:])...)
+			args = append([]string{args[0]}, foldKeywordSpill(foldIDSpill(args[1:]))...)
 		}
 		flags, positional, err := parseFlags(args[1:])
 		if err != nil {
@@ -299,6 +299,7 @@ type runMeta struct {
 	Limit, Matched, Relevant int
 	Kind, Scope              string
 	Outcome, ErrorCode       string
+	Left                     []int64
 }
 
 func (c command) noteOutcome(outcome, code string) {
@@ -345,7 +346,7 @@ func (c command) logRun(name string, runErr error, elapsed time.Duration) {
 		Command: name, Project: c.project(), Query: query, OK: runErr == nil,
 		Agent: agentOf(c.env.Getenv), SessionHash: sessionHash(c.env.Getenv),
 		WorkspaceRoot: workspaceRoot(c.env.Cwd), Scope: meta.Scope, Limit: meta.Limit,
-		Kind: meta.Kind, Matched: meta.Matched, Relevant: meta.Relevant,
+		Kind: meta.Kind, Matched: meta.Matched, Relevant: meta.Relevant, Left: meta.Left,
 		Outcome: outcome, ErrorCode: code, ElapsedMS: max(elapsed.Milliseconds(), 0),
 	})
 }
@@ -471,6 +472,9 @@ func (c command) search() error {
 		fmt.Fprintln(c.env.Stdout, "\n"+moreRelevant(found.Relevant, len(hits), kind))
 		for _, h := range found.Left {
 			fmt.Fprintf(c.env.Stdout, "  %s %s · %s\n", store.FormatID(h.ID), h.Kind, firstLine(h.Content, 60))
+			if c.meta != nil {
+				c.meta.Left = append(c.meta.Left, h.ID)
+			}
 		}
 		if len(found.Left) > 0 {
 			fmt.Fprintln(c.env.Stdout, "  (not shown; `memory show <id>` opens one)")
@@ -556,12 +560,20 @@ func (c command) add() error {
 		}
 		d.Global, d.Project = true, nil
 	}
-	if v := c.flags.one("supersedes"); v != "" {
-		id, err := parseID(v)
-		if err != nil {
-			return err
+	if c.flags.has("supersedes") {
+		words := splitWords(c.flags.all("supersedes"))
+		if len(words) == 0 {
+			return usageErr("--supersedes needs the id of the memory, or several separated by commas")
 		}
-		d.Supersedes = &id
+		for _, word := range words {
+			id, err := parseID(word)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(d.Supersedes, id) {
+				d.Supersedes = append(d.Supersedes, id)
+			}
+		}
 		// A rewrite keeps the memory's project unless --project says otherwise:
 		// the directory this happens to run in does not decide where a memory
 		// belonged, and filling it in here would silently move the memory.
@@ -574,18 +586,14 @@ func (c command) add() error {
 	// prefers…" stored as a fact, flagged out of date after a quarter. So a new
 	// memory names it; one that supersedes another keeps that one's.
 	var m store.Record
-	// How long ago the memory being replaced was written, before it is replaced.
-	replacedAge := time.Duration(-1)
-	replacedText := ""
-	var replacedKeywords []string
-	if d.Supersedes != nil {
-		if old, err := c.s.Entry(*d.Supersedes); err == nil {
-			replacedAge = time.Since(time.Unix(int64(old.CreatedAt), 0))
-			replacedText = old.Content
-			replacedKeywords = old.Keywords
+	// What is being replaced, read before it is.
+	var olds []store.Hit
+	for _, id := range d.Supersedes {
+		if old, err := c.s.Entry(id); err == nil {
+			olds = append(olds, old)
 		}
 	}
-	if strings.TrimSpace(d.Kind) == "" && d.Supersedes == nil {
+	if strings.TrimSpace(d.Kind) == "" && len(d.Supersedes) == 0 {
 		err = fmt.Errorf("%w: say which kind of memory this is with --kind:\n%s", store.ErrInvalid, kindGuide)
 	} else {
 		m, err = c.s.Write(d)
@@ -630,32 +638,48 @@ func (c command) add() error {
 	inText := store.KeywordsInText(m.Content, d.Keywords)
 	_, dropped := store.CleanKeywords(d.Keywords)
 	var inheritedKeywords []string
-	for _, keyword := range replacedKeywords {
-		if !slices.ContainsFunc(d.Keywords, func(k string) bool { return strings.EqualFold(k, keyword) }) &&
-			slices.ContainsFunc(m.Keywords, func(k string) bool { return strings.EqualFold(k, keyword) }) {
-			inheritedKeywords = append(inheritedKeywords, keyword)
+	for _, old := range olds {
+		for _, keyword := range old.Keywords {
+			same := func(k string) bool { return strings.EqualFold(k, keyword) }
+			if !slices.ContainsFunc(d.Keywords, same) && !slices.ContainsFunc(inheritedKeywords, same) &&
+				slices.ContainsFunc(m.Keywords, same) {
+				inheritedKeywords = append(inheritedKeywords, keyword)
+			}
 		}
 	}
 	length := utf8.RuneCountInString(m.Content)
 	hints := store.WriteHints(m.Content)
+	if m.Source == "" {
+		hints = append(hints, store.NoSource)
+	}
 	// A memory replaced soon after it was written was most likely written wrong,
 	// or too early; a fix to that is an edit, which keeps one memory and its id.
 	// Said, not refused: what it says may really have changed since.
-	recentlyReplaced := d.Supersedes != nil && replacedAge >= 0 && replacedAge < recentWrite
+	// Both notes are about a rewrite of one memory: replacing several is a
+	// merge, which no edit does.
+	var rewritten *store.Hit
+	if len(d.Supersedes) == 1 && len(olds) == 1 {
+		rewritten = &olds[0]
+	}
+	var replacedAge time.Duration
+	if rewritten != nil {
+		replacedAge = time.Since(time.Unix(int64(rewritten.CreatedAt), 0))
+	}
+	recentlyReplaced := rewritten != nil && replacedAge >= 0 && replacedAge < recentWrite
 	// A rewrite that changes a word or a value is a correction, and an edit makes
 	// it without leaving the wrong version behind. Said, not refused: what it says
 	// may really have changed since. (The same text is refused by the store.)
-	nearlySame := d.Supersedes != nil && replacedText != "" && store.Similarity(replacedText, m.Content) >= nearlySameText
+	nearlySame := rewritten != nil && store.Similarity(rewritten.Content, m.Content) >= nearlySameText
 	if c.flags.has("json") {
 		answer := map[string]any{"memory": view(store.Hit{Record: m, Decay: 1})}
 		if len(hints) > 0 {
 			answer["hints"] = hintViews(hints, m.ID)
 		}
 		if nearlySame {
-			answer["nearlyUnchanged"] = *d.Supersedes
+			answer["nearlyUnchanged"] = rewritten.ID
 		}
 		if recentlyReplaced {
-			answer["replacedRecently"] = map[string]any{"id": *d.Supersedes, "minutes": int(replacedAge / time.Minute)}
+			answer["replacedRecently"] = map[string]any{"id": rewritten.ID, "minutes": int(replacedAge / time.Minute)}
 		}
 		if len(inText) > 0 {
 			answer["keywordsInText"] = inText
@@ -672,15 +696,24 @@ func (c command) add() error {
 		return c.json(answer)
 	}
 	fmt.Fprintf(c.env.Stdout, "Stored %s.\n", store.FormatID(m.ID))
-	if d.Supersedes != nil {
+	if len(d.Supersedes) > 0 {
+		replaced := idList(d.Supersedes)
+		if len(d.Supersedes) > 1 {
+			fmt.Fprintf(c.env.Stdout, "It replaces %s; searches no longer return them.\n", replaced)
+		}
 		// A rewrite keeps the project the memory belonged to, whatever
 		// directory it runs in; say so when that is not where it runs, since
-		// the answer would otherwise leave it to be assumed.
-		if m.Project != nil && !store.SameProject(*m.Project, c.env.Cwd) {
-			fmt.Fprintf(c.env.Stdout, "It replaces %s and keeps its project: %s.\n", store.FormatID(*d.Supersedes), *m.Project)
+		// the answer would otherwise leave it to be assumed. Several may not
+		// agree on one, and then the first decided.
+		differ := slices.ContainsFunc(olds, func(old store.Hit) bool { return !sameOwner(old.Project, olds[0].Project) })
+		if m.Project != nil && (differ || !store.SameProject(*m.Project, c.env.Cwd)) {
+			fmt.Fprintf(c.env.Stdout, "It replaces %s and keeps its project: %s.\n", store.FormatID(d.Supersedes[0]), *m.Project)
+		}
+		if differ {
+			fmt.Fprintf(c.env.Stdout, "The replaced memories were not all of one project; `memory edit %d --set-project DIR` or --global changes this one's.\n", m.ID)
 		}
 		if len(inheritedKeywords) > 0 {
-			fmt.Fprintf(c.env.Stdout, "Kept searchable from %s: %s.\n", store.FormatID(*d.Supersedes), strings.Join(inheritedKeywords, ", "))
+			fmt.Fprintf(c.env.Stdout, "Kept searchable from %s: %s.\n", replaced, strings.Join(inheritedKeywords, ", "))
 		}
 	}
 	if len(dropped) > 0 {
@@ -697,13 +730,22 @@ func (c command) add() error {
 	}
 	if nearlySame {
 		fmt.Fprintf(c.env.Stdout, "The text is nearly the same as %s's. If only a word or a value was wrong, `memory edit %d --content …` corrects it in place and leaves no old version; supersede when what it says has changed since.\n",
-			store.FormatID(*d.Supersedes), *d.Supersedes)
+			store.FormatID(rewritten.ID), rewritten.ID)
 	}
 	if recentlyReplaced {
 		fmt.Fprintf(c.env.Stdout, "%s was written only %d min ago. If it was written wrong or too early, `memory edit %d --content …` corrects it in place and keeps one memory; supersede when what it says has changed since.\n",
-			store.FormatID(*d.Supersedes), int(replacedAge/time.Minute), *d.Supersedes)
+			store.FormatID(rewritten.ID), int(replacedAge/time.Minute), rewritten.ID)
 	}
 	return nil
+}
+
+// sameOwner is whether two memories belong to the same place: both global, or
+// one project.
+func sameOwner(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return store.SameProject(*a, *b)
 }
 
 // recentWrite is how new a memory is that a replacement of it is noted: what is
@@ -805,7 +847,7 @@ func (c command) show() error {
 		return c.json(map[string]any{"memory": detailed(h)})
 	}
 	c.printAll([]store.Hit{h}, c.project())
-	fmt.Fprintf(c.env.Stdout, "keywords: %s · last 30 days: used %d, verified %d, contradicted %d\n",
+	fmt.Fprintf(c.env.Stdout, "keywords: %s · last 30 days: used %d, verified %d · contradicted since last verified: %d\n",
 		orDash(strings.Join(h.Keywords, ", ")), h.Uses, h.Verified, h.Contradicted)
 	return nil
 }
@@ -1039,6 +1081,12 @@ func (c command) edit() error {
 		return err
 	}
 	c.noteOutcome("updated", "")
+	// Read back with its counts: a header without them would drop a standing
+	// contradiction, as if the edit had answered it.
+	edited, err := c.s.Entry(m.ID)
+	if err != nil {
+		return err
+	}
 	// Words asked for and not kept were past the limit: said, since a keyword
 	// silently lost is a way to find the memory that the writer thinks is there.
 	var notKept []string
@@ -1048,14 +1096,17 @@ func (c command) edit() error {
 		}
 	}
 	if c.flags.has("json") {
-		answer := map[string]any{"memory": detailed(store.Hit{Record: m, Decay: 1})}
+		answer := map[string]any{"memory": detailed(edited)}
 		if len(notKept) > 0 {
 			answer["keywordsDropped"] = notKept
 		}
 		return c.json(answer)
 	}
 	fmt.Fprintf(c.env.Stdout, "Updated %s.\n", store.FormatID(m.ID))
-	c.printAll([]store.Hit{{Record: m, Decay: 1}}, c.project())
+	c.printAll([]store.Hit{edited}, c.project())
+	if edited.Contradicted > 0 && e.Content != nil {
+		fmt.Fprintf(c.env.Stdout, "It is still marked contradicted. If the new text is right and you checked it, `memory confirm %d --outcome verified` clears that.\n", m.ID)
+	}
 	if len(notKept) > 0 {
 		fmt.Fprintf(c.env.Stdout, "Keywords past the limit of %d were not stored: %s.\n", store.KeywordLimit, strings.Join(notKept, ", "))
 	}
@@ -1092,18 +1143,20 @@ type replacedWatch struct {
 func (c command) watchReplaced(ids []int64) ([]replacedWatch, error) {
 	var out []replacedWatch
 	for _, id := range ids {
-		old, ok, err := c.s.Replaces(id)
+		olds, err := c.s.Replaces(id)
 		if err != nil {
 			return nil, err
 		}
-		if !ok || slices.ContainsFunc(out, func(w replacedWatch) bool { return w.id == old }) {
-			continue
+		for _, old := range olds {
+			if slices.ContainsFunc(out, func(w replacedWatch) bool { return w.id == old }) {
+				continue
+			}
+			current, err := c.s.IsCurrent(old)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, replacedWatch{old, current})
 		}
-		current, err := c.s.IsCurrent(old)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, replacedWatch{old, current})
 	}
 	return out, nil
 }
@@ -1149,6 +1202,44 @@ func parseID(text string) (int64, error) {
 		return 0, usageErr("%s", strings.TrimPrefix(err.Error(), store.ErrInvalid.Error()+": "))
 	}
 	return id, nil
+}
+
+// foldIDSpill keeps the rest of `--supersedes 12, 15` or `--supersedes 12 15`
+// out of the memory's text: the words after the flag's value that are ids join
+// it. Without a comma to say the list goes on, that is only done once the text
+// is given, for the next word may be the text.
+func foldIDSpill(args []string) []string {
+	var out []string
+	given := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--supersedes" && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			i++
+			value := args[i]
+			for i+1 < len(args) && (given || strings.HasSuffix(value, ",") || strings.HasSuffix(value, "，")) && isIDList(args[i+1]) {
+				i++
+				value += " " + args[i]
+			}
+			out = append(out, arg, value)
+			continue
+		}
+		if !strings.HasPrefix(arg, "--") {
+			given = true
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+// isIDList is whether word is one or more ids and nothing else.
+func isIDList(word string) bool {
+	words := splitWords([]string{word})
+	for _, w := range words {
+		if _, err := store.ParseID(w); err != nil {
+			return false
+		}
+	}
+	return len(words) > 0
 }
 
 // foldKeywordSpill keeps stray words after --keywords out of the memory's text.
@@ -1258,6 +1349,7 @@ type memoryView struct {
 	Verified     int     `json:"verified"`
 	Contradicted int     `json:"contradicted"`
 	LastUsed     string  `json:"lastUsed,omitempty"`
+	LastVerified string  `json:"lastVerified,omitempty"`
 	LastReturned string  `json:"lastReturned,omitempty"`
 	Project      string  `json:"project,omitempty"`
 	SupersededBy int64   `json:"supersededBy,omitempty"`
@@ -1269,7 +1361,7 @@ func view(h store.Hit) memoryView {
 	v := memoryView{
 		ID: h.ID, Kind: h.Kind, Content: h.Content, Keywords: orEmptyStrings(h.Keywords), Written: day(h.CreatedAt),
 		Confidence: h.Confidence, Source: h.Source, Verified: h.Verified, Contradicted: h.Contradicted,
-		Uses: h.Uses, LastUsed: dayOf(h.LastUsed), LastReturned: dayOf(h.LastReturned),
+		Uses: h.Uses, LastUsed: dayOf(h.LastUsed), LastVerified: dayOf(h.LastVerified), LastReturned: dayOf(h.LastReturned),
 		Archived: h.State == store.StateArchived, Decay: h.Decay,
 	}
 	if h.Project != nil {
@@ -1329,7 +1421,7 @@ func views(hits []store.Hit) []memoryView {
 //	论文引用一律用 GB/T 7714 著者-出版年制；导师说过不要脚注。
 //
 // Besides the id, kind and age, the header names only what is out of the
-// ordinary: a confidence above observed; an inference; a contradiction; global
+// ordinary: a confidence above observed, or else the day it was last checked; an inference; a contradiction; global
 // (no project: it holds wherever the work is done) or another project's
 // directory; a replacement; an archive; no use for a quarter.
 func (c command) printAll(hits []store.Hit, asked *string) {
@@ -1340,8 +1432,13 @@ func (c command) printAll(hits []store.Hit, asked *string) {
 		}
 		parts := []string{store.FormatID(h.ID), h.Kind}
 		parts = append(parts, fmt.Sprintf("written %s (%s)", ago(h.CreatedAt, now), day(h.CreatedAt)))
-		if h.Confidence != store.ConfidenceObserved {
+		// One check is short of "verified" but not nothing: say when it was,
+		// unless it has been found wrong since.
+		switch {
+		case h.Confidence != store.ConfidenceObserved:
 			parts = append(parts, h.Confidence)
+		case h.LastVerified != nil && h.Contradicted == 0:
+			parts = append(parts, "checked "+day(*h.LastVerified))
 		}
 		// What the agent concluded itself is not the person's word, and a later
 		// session should not take it for that; the other sources are not unusual.

@@ -40,7 +40,7 @@ func TestARepeatIsNotStoredAndPointsAtWhatItRepeats(t *testing.T) {
 	}
 	// What the agent does next: supersede it with the newer wording, which
 	// is never a repeat.
-	newer, err := s.Write(Draft{Content: "改协议号之前，先在 reserved-numbers.md 里占号", Kind: KindRule, Supersedes: &kept.ID})
+	newer, err := s.Write(Draft{Content: "改协议号之前，先在 reserved-numbers.md 里占号", Kind: KindRule, Supersedes: []int64{kept.ID}})
 	if err != nil {
 		t.Fatalf("superseding: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestARepeatIsNotStoredAndPointsAtWhatItRepeats(t *testing.T) {
 	if old.SupersededBy == nil || *old.SupersededBy != newer.ID {
 		t.Fatalf("the old one is not marked superseded: %+v", old.Record)
 	}
-	if _, err := s.Write(Draft{Content: "再取代一次", Kind: KindRule, Supersedes: &kept.ID}); !errors.Is(err, ErrInvalid) {
+	if _, err := s.Write(Draft{Content: "再取代一次", Kind: KindRule, Supersedes: []int64{kept.ID}}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("superseding twice: %v", err)
 	}
 }

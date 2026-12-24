@@ -174,8 +174,8 @@ WHAT IT DOES
   Ranking: a match in a memory's keywords outweighs one in its text.
   Exact literal matches come first; memories from this project or global ones
   come next; other projects' memories fill remaining places. Memories confirmed
-  as used or verified often rank higher; contradicted ones, and ones unused for
-  months, rank lower. A use reported in another project does not make a
+  as used or verified often rank higher; contradicted ones (until verified
+  again), and ones unused for months, rank lower. A use reported in another project does not make a
   project-specific memory rank up here.
   Not returned: archived memories, and memories a newer one replaced.
   Scope: search always looks through every memory, global ones included; there
@@ -190,7 +190,8 @@ OUTPUT
   memory --help). When more relevant results exist than --limit shows, a last
   line says how many and what to do ("12 relevant; showing 5. To see the rest:
   --limit up to 20, or --kind to narrow, or a more specific word."). Only
-  results worth reading are counted: a word found in many memories does not
+  results worth reading are counted: past the limit, those that match at least
+  0.4 as strongly as the best one; a word found in many memories does not
   inflate it, and "30+" means at least that many. No strong match prints what
   to try; a one-character Chinese word says why it cannot match.
   Where the database cannot be written (a sandbox, a read-only mount) search
@@ -230,7 +231,7 @@ EXAMPLES
 			{"kind", "KIND", "rule | decision | preference | practice | fact — required, unless --supersedes; see KINDS"},
 			{"keywords", "a,b,c", "words to find it by that the text lacks, at most 10 (comma or space separated; --keyword is the same and may repeat); see KEYWORDS"},
 			{"source", "SOURCE", "user | inferred | external — where it came from; see SOURCES"},
-			{"supersedes", "ID", "the memory this one replaces; see SUPERSEDING"},
+			{"supersedes", "ID", "the memory this one replaces, or several: 12,15; see SUPERSEDING"},
 			{"global", "", "it holds wherever the work is done, not only in this project; see SCOPE"},
 		},
 		needs:   []string{"kind"}, // but a memory that supersedes another keeps its kind
@@ -258,8 +259,8 @@ SOURCES (--source; optional, but say it when you know it)
     inferred   you concluded it — from what was said, or what you saw
     external   taken from a document, a site, a system: outside the conversation
   If you are not sure whether the person said it, it is inferred. A source left
-  out is "unknown", which is not the person's word; memories written before this
-  option existed have none. A result's header shows "inferred" and nothing for the
+  out is "unknown", which is not the person's word, and the answer says so;
+  memories written before this option existed have none. A result's header shows "inferred" and nothing for the
   others. A later session treats an inference as a lead, not as what the person
   wants; correct a wrong one in place with memory edit <id> --source ….
 
@@ -311,7 +312,10 @@ WHAT IS NOT WORTH STORING (not checked: your judgment)
   than adding another.
 
 SUPERSEDING
-  --supersedes N replaces memory #N with this one. Give only the new text: the
+  --supersedes N replaces memory #N with this one; --supersedes 12,15,18
+  replaces all of them with it (one new decision that ends several old ones).
+  The kind and project then come from the first, the keywords from all. What
+  follows holds for each. Give only the new text: the
   kind is carried over, and new keywords are merged with the old ones unless
   the old keyword is already present. #N is not
   returned by search while this memory is in use; delete or archive this one and
@@ -322,7 +326,8 @@ SUPERSEDING
   answered with the note that an edit would have done.
 
 ANSWERS
-  Stored #12.                      stored; 12 is its id. A line may follow naming
+  Stored #12.                      stored; 12 is its id. A line may follow saying no
+                                   --source was given, naming
                                    keywords already in the text, or saying the text is
                                    over 250 characters and may be two memories, or that
                                    it holds many numbers or reads like progress or a to-do,
@@ -421,15 +426,18 @@ OUTCOMES (--outcome; used when left out)
                 verifications on three different days since it was last
                 contradicted (however far apart) make a memory "verified"
   contradicted  it is wrong or out of date (say how with --note); it ranks lower
-                from then on, and a verified memory falls back to unverified
+                and is marked until it is verified again or replaced, and a
+                verified memory falls back to unverified
 
 ONCE A DAY
   A memory counts once a day for each outcome. Reporting it again the same day
   is not an error: the answer says "Already reported today, counted once" and
-  nothing is added. There is no need to repeat a report.
+  nothing is added. There is no need to repeat a report. A verified after a
+  contradicted (or the other way round) is not a repeat, the same day included.
 
 IF A MEMORY IS WRONG
   You know what is true now:  memory add "<what is true>" --supersedes <id>
+  It is over (fixed, dropped):  memory archive <id>
   You only know it is wrong:  memory confirm <id> --outcome contradicted --note "…"
 
 OUTPUT
@@ -451,8 +459,8 @@ EXAMPLES
 		help: `
 OUTPUT
   The memory as a search shows it (a header line, then the text), then a line
-  with its keywords and, for the last 30 days, how many times it was used,
-  verified and contradicted. Unlike search, show works for any memory,
+  with its keywords, how many times it was used and verified in the last 30
+  days, and how many times it was contradicted since it was last verified. Unlike search, show works for any memory,
   including archived ones and ones a newer memory replaced; it does not count
   as a use.
 
@@ -595,9 +603,9 @@ USAGE
   memory migrate
 
 Creates the memory database if there is none, and upgrades an older one to the
-schema this build reads and writes (today: version 4, which added where each
-memory came from). No memory is rewritten: a column is added, empty for the
-memories already there. It says what it did: created, upgraded from vN to vM,
+schema this build reads and writes (today: version 7, which lets one memory
+replace several). No memory is rewritten: what is missing is added, empty for
+the memories already there. It says what it did: created, upgraded from vN to vM,
 or already up to date.
 
 You rarely need it. Every command that can write upgrades the database when it
@@ -694,8 +702,9 @@ READING RESULTS
   The header reads #id · kind · when it was written, and then only what
   is unusual:
       verified             checked on several days: more likely right, still no guarantee
+      checked 2026-11-19   verified that day, not yet often enough to be "verified"
       inferred             the writer concluded it; the person did not say it (see SOURCES in add)
-      contradicted 2x      reported wrong twice: check before relying on it
+      contradicted 2x      reported wrong twice and not verified since: check first
       may be out of date   a fact written 90+ days ago: how things were, maybe not now
       global               written with --global: it holds wherever the work is done
       /some/directory      written from another working directory: does it apply here?

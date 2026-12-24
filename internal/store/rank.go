@@ -7,8 +7,10 @@ import (
 )
 
 // Signals is what ranking knows about one candidate besides its text match.
-// Counts are over the last [statsWindowDays] days; DaysSinceUse is since the
-// last time it was used or confirmed, or since it was written.
+// Uses and verifications are counted over the last [statsWindowDays] days;
+// Contradicted is every contradiction since the last verification, however old:
+// a memory found wrong does not become right by waiting. DaysSinceUse is since
+// the last time it was used or confirmed, or since it was written.
 type Signals struct {
 	// Relevance is how well the text matched, in [0, 1]: see [Relevance].
 	Relevance    float64
@@ -34,13 +36,16 @@ const (
 	ProjectOther
 )
 
-// The factors. Decay runs from the last use, not from the write, so a rule
+// The factors. A single use weighs less than being in this project: agents
+// report a use for few of the memories they are given, so one report must not
+// decide the order. Decay runs from the last use, not from the write, so a rule
 // set two years ago and used every week does not fade. (A superseded memory
 // needs no factor: it is not returned.)
 const (
 	projectSameBoost   = 1.5
 	projectOtherFactor = 0.9
-	confirmWeight      = 0.4
+	useWeight          = 0.4
+	verifiedWeight     = 0.4
 	awayWeight         = 0.3
 	contradictWeight   = 0.6
 	decayHalfLifeDays  = 90.0
@@ -101,8 +106,8 @@ func Score(s Signals) float64 {
 		verified = float64(max(s.Verified-s.VerifiedAway, 0))
 		score *= projectOtherFactor
 	}
-	score *= 1 + math.Log1p(max(uses, 0))
-	score *= 1 + confirmWeight*math.Log1p(max(verified, 0))
+	score *= 1 + useWeight*math.Log1p(max(uses, 0))
+	score *= 1 + verifiedWeight*math.Log1p(max(verified, 0))
 	score /= 1 + contradictWeight*float64(max(s.Contradicted, 0))
 	return score * Decay(s.DaysSinceUse)
 }
