@@ -477,7 +477,7 @@ func (c command) search() error {
 			}
 		}
 		if len(found.Left) > 0 {
-			fmt.Fprintln(c.env.Stdout, "  (not shown; `memory show <id>` opens one)")
+			fmt.Fprintln(c.env.Stdout, "  (not shown; `memory show <id...>` opens them)")
 		}
 	}
 	return nil
@@ -561,18 +561,8 @@ func (c command) add() error {
 		d.Global, d.Project = true, nil
 	}
 	if c.flags.has("supersedes") {
-		words := splitWords(c.flags.all("supersedes"))
-		if len(words) == 0 {
-			return usageErr("--supersedes needs the id of the memory, or several separated by commas")
-		}
-		for _, word := range words {
-			id, err := parseID(word)
-			if err != nil {
-				return err
-			}
-			if !slices.Contains(d.Supersedes, id) {
-				d.Supersedes = append(d.Supersedes, id)
-			}
+		if d.Supersedes, err = c.supersedes(); err != nil {
+			return err
 		}
 		// A rewrite keeps the memory's project unless --project says otherwise:
 		// the directory this happens to run in does not decide where a memory
@@ -739,6 +729,25 @@ func (c command) add() error {
 	return nil
 }
 
+// supersedes reads --supersedes: the ids, once each, in the order given.
+func (c command) supersedes() ([]int64, error) {
+	words := splitWords(c.flags.all("supersedes"))
+	if len(words) == 0 {
+		return nil, usageErr("--supersedes needs the id of the memory, or several separated by commas")
+	}
+	var ids []int64
+	for _, word := range words {
+		id, err := parseID(word)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
 // sameOwner is whether two memories belong to the same place: both global, or
 // one project.
 func sameOwner(a, b *string) bool {
@@ -797,8 +806,18 @@ func (c command) confirm() error {
 	} else if len(done.Repeated) == len(ids) {
 		c.noteOutcome("repeated", "")
 	}
+	var unfinished []int64
+	if store.Outcome(outcome) == store.OutcomeContradicted {
+		if unfinished, err = c.stillReturned(ids); err != nil {
+			return err
+		}
+	}
 	if c.flags.has("json") {
-		return c.json(map[string]any{"missing": orEmpty(done.Missing), "repeated": orEmpty(done.Repeated)})
+		answer := map[string]any{"missing": orEmpty(done.Missing), "repeated": orEmpty(done.Repeated)}
+		if len(unfinished) > 0 {
+			answer["stillReturned"] = unfinished
+		}
+		return c.json(answer)
 	}
 	// A memory counts once a day for each outcome: say so, rather than let an
 	// agent think a repeat did something.
@@ -813,7 +832,47 @@ func (c command) confirm() error {
 		said = append(said, "No memory has these ids: "+idList(done.Missing)+".")
 	}
 	fmt.Fprintln(c.env.Stdout, strings.Join(said, " "))
+	if len(unfinished) > 0 {
+		fmt.Fprintln(c.env.Stdout, finishContradicted(unfinished))
+	}
 	return nil
+}
+
+// stillReturned are those of ids that searches return: what a contradiction
+// leaves unfinished.
+func (c command) stillReturned(ids []int64) ([]int64, error) {
+	var out []int64
+	for _, id := range ids {
+		current, err := c.s.IsCurrent(id)
+		if err != nil {
+			return nil, err
+		}
+		if current && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// finishContradicted is what to do about memories just found wrong. A mark
+// leaves them in every search, and the way to take them out is said here, where
+// the report is made: what was left to the help was not done.
+func finishContradicted(ids []int64) string {
+	verb := "is"
+	if len(ids) > 1 {
+		verb = "are"
+	}
+	commas := make([]string, len(ids))
+	spaces := make([]string, len(ids))
+	for i, id := range ids {
+		commas[i] = strconv.FormatInt(id, 10)
+		spaces[i] = commas[i]
+	}
+	list, words := strings.Join(commas, ","), strings.Join(spaces, " ")
+	return fmt.Sprintf("%s %s still returned by searches, marked contradicted. Finish it now if you can:\n"+
+		"  another memory already says how it is:  memory edit <its id> --supersedes %s\n"+
+		"  you know how it is now:                 memory add \"<what is true>\" --supersedes %s\n"+
+		"  it is over, with nothing new to say:    memory archive %s", idList(ids), verb, list, list, words)
 }
 
 func orEmpty(ids []int64) []int64 {
@@ -832,23 +891,61 @@ func idList(ids []int64) string {
 }
 
 func (c command) show() error {
-	if len(c.args) != 1 {
-		return usageErr("show takes one memory id")
+	words := splitWords(c.args)
+	if len(words) == 0 {
+		return usageErr("show needs the ids of the memories")
 	}
-	id, err := parseID(c.args[0])
-	if err != nil {
-		return err
+	var ids []int64
+	for _, word := range words {
+		id, err := parseID(word)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
 	}
-	h, err := c.s.Entry(id)
-	if err != nil {
-		return err
+	var hits []store.Hit
+	var missing []int64
+	for _, id := range ids {
+		h, err := c.s.Entry(id)
+		if errors.Is(err, store.ErrNotFound) {
+			missing = append(missing, id)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		hits = append(hits, h)
+	}
+	if len(hits) == 0 {
+		return fmt.Errorf("%w: %s", store.ErrNotFound, idList(missing))
+	}
+	if len(missing) > 0 {
+		c.noteOutcome("partial", "not_found")
 	}
 	if c.flags.has("json") {
-		return c.json(map[string]any{"memory": detailed(h)})
+		// One id answers as it always has; several answer with a list.
+		if len(ids) == 1 {
+			return c.json(map[string]any{"memory": detailed(hits[0])})
+		}
+		all := make([]detailedView, len(hits))
+		for i, h := range hits {
+			all[i] = detailed(h)
+		}
+		return c.json(map[string]any{"memories": all, "missing": orEmpty(missing)})
 	}
-	c.printAll([]store.Hit{h}, c.project())
-	fmt.Fprintf(c.env.Stdout, "keywords: %s · last 30 days: used %d, verified %d · contradicted since last verified: %d\n",
-		orDash(strings.Join(h.Keywords, ", ")), h.Uses, h.Verified, h.Contradicted)
+	for i, h := range hits {
+		if i > 0 {
+			fmt.Fprintln(c.env.Stdout)
+		}
+		c.printAll([]store.Hit{h}, c.project())
+		fmt.Fprintf(c.env.Stdout, "keywords: %s · last 30 days: used %d, verified %d · contradicted since last verified: %d\n",
+			orDash(strings.Join(h.Keywords, ", ")), h.Uses, h.Verified, h.Contradicted)
+	}
+	if len(missing) > 0 {
+		fmt.Fprintf(c.env.Stdout, "\nNo memory has these ids: %s.\n", idList(missing))
+	}
 	return nil
 }
 
@@ -893,6 +990,14 @@ type auditMemoryView struct {
 	Project *string `json:"project,omitempty"`
 }
 
+type standingView struct {
+	ID      int64   `json:"id"`
+	Kind    string  `json:"kind"`
+	Content string  `json:"content"`
+	Note    string  `json:"note,omitempty"`
+	Project *string `json:"project,omitempty"`
+}
+
 type auditView struct {
 	From              string            `json:"from"`
 	To                string            `json:"to"`
@@ -909,6 +1014,7 @@ type auditView struct {
 	DistinctReturned  int               `json:"distinctReturned"`
 	DistinctConfirmed int               `json:"distinctConfirmed"`
 	TopUnused         []auditMemoryView `json:"topUnused"`
+	Standing          []standingView    `json:"standingContradictions"`
 }
 
 func (c command) audit() error {
@@ -932,6 +1038,10 @@ func (c command) audit() error {
 			Content: memory.Content, Project: memory.Project,
 		}
 	}
+	standing := make([]standingView, len(report.Standing))
+	for i, m := range report.Standing {
+		standing[i] = standingView{ID: m.ID, Kind: m.Kind, Content: m.Content, Note: m.Note, Project: m.Project}
+	}
 	if c.flags.has("json") {
 		return c.json(auditView{
 			From: day(report.Since), To: day(report.Until), Commands: report.Commands,
@@ -940,6 +1050,7 @@ func (c command) audit() error {
 			Matched: report.Matched, Relevant: report.Relevant, FirstWithMemory: report.FirstWithMemory,
 			CrossProjectFirst: report.CrossProjectFirst, DistinctReturned: report.DistinctReturned,
 			DistinctConfirmed: report.DistinctConfirmed, TopUnused: top,
+			Standing: standing,
 		})
 	}
 	fmt.Fprintf(c.env.Stdout, "memory audit: %s through %s\n", day(report.Since), day(report.Until))
@@ -952,8 +1063,22 @@ func (c command) audit() error {
 			report.CrossProjectFirst, report.FirstWithMemory, 100*float64(report.CrossProjectFirst)/float64(report.FirstWithMemory))
 	}
 	if report.DistinctReturned > 0 {
-		fmt.Fprintf(c.env.Stdout, "feedback: %d of %d returned memories confirmed (%.1f%%)\n",
+		fmt.Fprintf(c.env.Stdout, "feedback: %d of %d returned memories used or verified (%.1f%%)\n",
 			report.DistinctConfirmed, report.DistinctReturned, 100*float64(report.DistinctConfirmed)/float64(report.DistinctReturned))
+	}
+	if len(standing) == 0 {
+		fmt.Fprintln(c.env.Stdout, "standing contradictions: none")
+	} else {
+		fmt.Fprintf(c.env.Stdout, "standing contradictions: %d, still returned by search (whenever reported)\n", len(standing))
+		for _, m := range standing[:min(len(standing), standingListed)] {
+			fmt.Fprintf(c.env.Stdout, "  #%d %s\n", m.ID, excerpt(m.Content, 90))
+			if m.Note != "" {
+				fmt.Fprintf(c.env.Stdout, "    ↳ %s\n", excerpt(strings.Join(strings.Fields(m.Note), " "), 90))
+			}
+		}
+		if len(standing) > standingListed {
+			fmt.Fprintf(c.env.Stdout, "  … and %d more (--json lists them all)\n", len(standing)-standingListed)
+		}
 	}
 	if len(report.TopUnused) == 0 {
 		fmt.Fprintln(c.env.Stdout, "high-exposure unused: none")
@@ -965,6 +1090,9 @@ func (c command) audit() error {
 	}
 	return nil
 }
+
+// standingListed is how many standing contradictions the text report names.
+const standingListed = 20
 
 func countList(counts map[string]int) string {
 	keys := make([]string, 0, len(counts))
@@ -1001,6 +1129,11 @@ func (c command) edit() error {
 		return err
 	}
 	e := store.Edit{Kind: c.flags.one("kind"), Global: c.flags.has("global")}
+	if c.flags.has("supersedes") {
+		if e.Supersedes, err = c.supersedes(); err != nil {
+			return err
+		}
+	}
 	// Moving a memory has its own flag: --project on every command means the
 	// directory the command runs for, and an agent adds it to an edit out of
 	// habit, which must not move the memory.
@@ -1049,8 +1182,15 @@ func (c command) edit() error {
 			return usageErr("--add-keywords needs the words to add")
 		}
 	}
-	if e.Content == nil && e.Kind == "" && e.Source == "" && e.Keywords == nil && e.AddKeywords == nil && !e.Global && e.Project == nil {
-		return usageErr("edit needs something to change: --kind, --source, --keywords, --add-keywords, --content, --set-project or --global")
+	if e.Content == nil && e.Kind == "" && e.Source == "" && e.Keywords == nil && e.AddKeywords == nil && !e.Global && e.Project == nil && e.Supersedes == nil {
+		return usageErr("edit needs something to change: --kind, --source, --keywords, --add-keywords, --content, --set-project, --global or --supersedes")
+	}
+	// What it was found by before, to say which words a replaced memory added.
+	var had []string
+	if e.Supersedes != nil {
+		if old, err := c.s.Entry(id); err == nil {
+			had = old.Keywords
+		}
 	}
 	m, err := c.s.Update(id, e)
 	var duplicate *store.Duplicate
@@ -1103,6 +1243,19 @@ func (c command) edit() error {
 		return c.json(answer)
 	}
 	fmt.Fprintf(c.env.Stdout, "Updated %s.\n", store.FormatID(m.ID))
+	if e.Supersedes != nil {
+		fmt.Fprintf(c.env.Stdout, "It replaces %s; searches no longer return them.\n", idList(e.Supersedes))
+		var kept []string
+		for _, k := range m.Keywords {
+			same := func(o string) bool { return strings.EqualFold(o, k) }
+			if !slices.ContainsFunc(had, same) && !slices.ContainsFunc(e.Keywords, same) && !slices.ContainsFunc(e.AddKeywords, same) {
+				kept = append(kept, k)
+			}
+		}
+		if len(kept) > 0 {
+			fmt.Fprintf(c.env.Stdout, "Kept searchable from %s: %s.\n", idList(e.Supersedes), strings.Join(kept, ", "))
+		}
+	}
 	c.printAll([]store.Hit{edited}, c.project())
 	if edited.Contradicted > 0 && e.Content != nil {
 		fmt.Fprintf(c.env.Stdout, "It is still marked contradicted. If the new text is right and you checked it, `memory confirm %d --outcome verified` clears that.\n", m.ID)
@@ -1343,6 +1496,8 @@ type memoryView struct {
 	Confidence string   `json:"confidence"`
 	// Source is where it came from; left out where it was never said.
 	Source string `json:"source,omitempty"`
+	// ContradictedNote is what a standing contradiction found.
+	ContradictedNote string `json:"contradictedNote,omitempty"`
 	// Counts are always present: a zero is a fact an agent reads, and a key
 	// left out looks like a field the store does not have.
 	Uses         int     `json:"uses"`
@@ -1362,7 +1517,7 @@ func view(h store.Hit) memoryView {
 		ID: h.ID, Kind: h.Kind, Content: h.Content, Keywords: orEmptyStrings(h.Keywords), Written: day(h.CreatedAt),
 		Confidence: h.Confidence, Source: h.Source, Verified: h.Verified, Contradicted: h.Contradicted,
 		Uses: h.Uses, LastUsed: dayOf(h.LastUsed), LastVerified: dayOf(h.LastVerified), LastReturned: dayOf(h.LastReturned),
-		Archived: h.State == store.StateArchived, Decay: h.Decay,
+		Archived: h.State == store.StateArchived, Decay: h.Decay, ContradictedNote: h.Note,
 	}
 	if h.Project != nil {
 		v.Project = *h.Project
@@ -1468,8 +1623,14 @@ func (c command) printAll(hits []store.Hit, asked *string) {
 			parts = append(parts, "unused for 90+ days")
 		}
 		fmt.Fprintf(c.env.Stdout, "%s\n%s\n", strings.Join(parts, " · "), strings.TrimSpace(h.Content))
+		if h.Note != "" && h.NotedAt != nil {
+			fmt.Fprintf(c.env.Stdout, "↳ reported wrong %s: %s\n", day(*h.NotedAt), excerpt(strings.Join(strings.Fields(h.Note), " "), noteShown))
+		}
 	}
 }
+
+// noteShown is how much of what a contradiction found a result carries.
+const noteShown = 300
 
 // ago is how long ago something happened, in the unit an age reads in.
 func ago(unix uint64, now time.Time) string {

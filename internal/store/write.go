@@ -238,6 +238,10 @@ type Edit struct {
 	Project     *string
 	Keywords    []string
 	AddKeywords []string
+	// Supersedes are memories already written that this one is now to replace:
+	// what is true was stored on its own, and the old one was left standing.
+	// Their keywords join this one's, as in a rewrite; see [linkable].
+	Supersedes []int64
 }
 
 // Update corrects a memory in place: same id, same history, same age. It is
@@ -250,8 +254,13 @@ type Edit struct {
 // archived memory stays archived, and a replaced one stays replaced.
 func (s *Store) Update(id int64, e Edit) (Record, error) {
 	s.touch(id)
+	s.touch(e.Supersedes...)
 	err := s.inTx(func(tx *sql.Tx) error {
 		old, err := load(tx, id)
+		if err != nil {
+			return err
+		}
+		olds, err := linkable(tx, old, e.Supersedes)
 		if err != nil {
 			return err
 		}
@@ -274,6 +283,9 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 		} else if len(e.AddKeywords) > 0 {
 			d.Keywords = append(slices.Clone(old.Keywords), e.AddKeywords...)
 		}
+		for _, replaced := range olds {
+			d.Keywords = mergeKeywords(d.Keywords, replaced.Keywords)
+		}
 		d, err = d.normalize()
 		if err != nil {
 			return err
@@ -288,7 +300,8 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 			}
 			same := existing[:0]
 			for _, r := range existing {
-				if r.ID != id {
+				// One it is about to replace may well say the same.
+				if r.ID != id && !slices.Contains(e.Supersedes, r.ID) {
 					same = append(same, r)
 				}
 			}
@@ -301,6 +314,11 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 		if err != nil {
 			return err
 		}
+		for _, replaced := range olds {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO also_supersedes (memory_id, old_id) VALUES (?1, ?2)", id, replaced.ID); err != nil {
+				return err
+			}
+		}
 		if err := unindex(tx, id); err != nil {
 			return err
 		}
@@ -311,6 +329,55 @@ func (s *Store) Update(id int64, e Edit) (Record, error) {
 		return Record{}, err
 	}
 	return load(s.db, id)
+}
+
+// linkable are the memories among ids that next is to replace and does not
+// yet. Both sides must be in use, or the link would say nothing; and none may
+// already stand above next in a chain of replacements, however far up and
+// whether or not the memories between are in use now, or restoring one would
+// leave a ring in which every memory is replaced and none is returned.
+func linkable(tx *sql.Tx, next Record, ids []int64) ([]Record, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if next.State != StateActive {
+		return nil, invalid("%s is archived: restore it first", FormatID(next.ID))
+	}
+	if next.SupersededBy != nil {
+		return nil, invalid("%s was replaced by %s: --supersedes from that one instead", FormatID(next.ID), FormatID(*next.SupersededBy))
+	}
+	var out []Record
+	for _, id := range uniqueIDs(ids) {
+		if id == next.ID {
+			return nil, invalid("%s cannot replace itself", FormatID(id))
+		}
+		old, err := load(tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if old.State != StateActive {
+			return nil, invalid("%s is archived, so searches do not return it already", FormatID(id))
+		}
+		if old.SupersededBy != nil {
+			if *old.SupersededBy == next.ID {
+				continue
+			}
+			return nil, invalid("%s was already replaced by %s", FormatID(id), FormatID(*old.SupersededBy))
+		}
+		var ring bool
+		if err := tx.QueryRow(`WITH RECURSIVE under(id) AS (
+		                           SELECT old_id FROM replacements WHERE new_id = ?1
+		                            UNION
+		                           SELECT r.old_id FROM replacements r JOIN under u ON r.new_id = u.id)
+		                       SELECT EXISTS (SELECT 1 FROM under WHERE id = ?2)`, id, next.ID).Scan(&ring); err != nil {
+			return nil, err
+		}
+		if ring {
+			return nil, invalid("%s already replaces %s: two memories cannot replace each other", FormatID(id), FormatID(next.ID))
+		}
+		out = append(out, old)
+	}
+	return out, nil
 }
 
 // Outcome is what an agent found when it relied on or checked a memory.

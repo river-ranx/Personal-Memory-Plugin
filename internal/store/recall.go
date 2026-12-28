@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,6 +75,10 @@ type Counts struct {
 	// the whole history, not the window: it stands until the memory is checked
 	// again or replaced.
 	Contradicted int
+	// Note is what the latest of those standing contradictions that said
+	// anything found, and NotedAt when; empty and nil if none did.
+	Note    string
+	NotedAt *uint64
 	// LastVerified is the last time it was checked against its source, Unix
 	// seconds; nil if never.
 	LastVerified *uint64
@@ -518,7 +523,42 @@ func countsOf(q queryer, ids []int64, now uint64) (map[int64]Counts, error) {
 			LastUsed: optionalU64(lastUsed), LastReturned: optionalU64(lastReturned),
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The store has one connection: the rows go before the notes are asked for.
+	rows.Close()
+	return out, addNotes(q, out)
+}
+
+// addNotes reads, for each memory in counts with a standing contradiction, what
+// was found: the mark alone says a memory is wrong, not what is right. Few
+// memories have one, so each is asked for on its own.
+func addNotes(q queryer, counts map[int64]Counts) error {
+	for id, c := range counts {
+		if c.Contradicted == 0 {
+			continue
+		}
+		var (
+			note string
+			at   int64
+		)
+		err := q.QueryRow(`SELECT note, at FROM memory_events
+		                    WHERE memory_id = ?1 AND kind = ?2 AND note IS NOT NULL
+		                      AND id > COALESCE((SELECT MAX(id) FROM memory_events
+		                                          WHERE memory_id = ?1 AND kind = ?3), 0)
+		                    ORDER BY id DESC LIMIT 1`, id, HistoryContradicted, HistoryVerified).Scan(&note, &at)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		when := nonNegative(at)
+		c.Note, c.NotedAt = note, &when
+		counts[id] = c
+	}
+	return nil
 }
 
 // away is how many of a memory's uses and verifications in the stats window

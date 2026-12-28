@@ -23,16 +23,21 @@ type AuditReport struct {
 	DistinctReturned  int
 	DistinctConfirmed int
 	TopUnused         []AuditMemory
+	// Standing are the memories searches still return although found wrong and
+	// not verified or replaced since, whenever that was.
+	Standing []AuditMemory
 }
 
-// AuditMemory is a frequently returned memory that was not reported as used or
-// verified during the audit window.
+// AuditMemory is a memory a report names: a frequently returned one not
+// reported as used or verified during the audit window, with how often it was
+// returned, or one with a standing contradiction, with what was found.
 type AuditMemory struct {
 	ID      int64
 	Returns int
 	Kind    string
 	Content string
 	Project *string
+	Note    string
 }
 
 // Audit summarizes command_log and memory_events over the last days. It is
@@ -101,7 +106,6 @@ func (s *Store) Audit(days int, project *string) (AuditReport, error) {
 	}
 
 	returned := map[int64]int{}
-	confirmed := map[int64]struct{}{}
 	for _, r := range logs {
 		if project == nil && isTemporaryProject(r.project) {
 			continue
@@ -125,8 +129,7 @@ func (s *Store) Audit(days int, project *string) (AuditReport, error) {
 				return report, err
 			}
 		}
-		switch r.command {
-		case "search":
+		if r.command == "search" {
 			report.Searches++
 			report.Matched += r.matched
 			report.Relevant += r.relevant
@@ -145,14 +148,9 @@ func (s *Store) Audit(days int, project *string) (AuditReport, error) {
 			if owner := owners[ids[0]]; owner != nil && r.project != "" && !SameProject(*owner, r.project) {
 				report.CrossProjectFirst++
 			}
-		case "confirm":
-			for _, id := range ids {
-				confirmed[id] = struct{}{}
-			}
 		}
 	}
 	report.DistinctReturned = len(returned)
-	report.DistinctConfirmed = len(confirmed)
 
 	uses := map[int64]int{}
 	eventRows, err := s.db.Query(`SELECT memory_id, COUNT(*) FROM memory_events
@@ -175,7 +173,13 @@ func (s *Store) Audit(days int, project *string) (AuditReport, error) {
 		return report, err
 	}
 	for id, n := range returned {
-		if uses[id] > 0 || contents[id] == "" {
+		// Reported as used or verified, not merely confirmed: a confirm that
+		// says a memory is wrong is no use of it.
+		if uses[id] > 0 {
+			report.DistinctConfirmed++
+			continue
+		}
+		if contents[id] == "" {
 			continue
 		}
 		report.TopUnused = append(report.TopUnused, AuditMemory{
@@ -191,7 +195,47 @@ func (s *Store) Audit(days int, project *string) (AuditReport, error) {
 	if len(report.TopUnused) > 10 {
 		report.TopUnused = report.TopUnused[:10]
 	}
-	return report, nil
+	report.Standing, err = s.standing(project)
+	return report, err
+}
+
+// standing is the memories in use with a contradiction no verification has
+// answered, oldest first: of project and global ones when one is named.
+func (s *Store) standing(project *string) ([]AuditMemory, error) {
+	rows, err := s.db.Query(`SELECT `+recordColumns+` FROM memories m
+	          WHERE m.state = 'active' AND NOT `+replaced+`
+	            AND EXISTS (SELECT 1 FROM memory_events e WHERE e.memory_id = m.id AND e.kind = ?1
+	                         AND e.id > COALESCE((SELECT MAX(v.id) FROM memory_events v
+	                                               WHERE v.memory_id = m.id AND v.kind = ?2), 0))
+	          ORDER BY m.id`, HistoryContradicted, HistoryVerified)
+	if err != nil {
+		return nil, err
+	}
+	var records []Record
+	for rows.Next() {
+		r, err := scanRecord(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if project != nil && r.Project != nil && !SameProject(*r.Project, *project) {
+			continue
+		}
+		records = append(records, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	hits, err := withCounts(s.db, records, s.now())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AuditMemory, len(hits))
+	for i, h := range hits {
+		out[i] = AuditMemory{ID: h.ID, Kind: h.Kind, Content: h.Content, Project: h.Project, Note: h.Note}
+	}
+	return out, nil
 }
 
 func isTemporaryProject(project string) bool {

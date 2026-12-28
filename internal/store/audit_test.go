@@ -68,3 +68,35 @@ func TestAuditIgnoresTemporaryProjectsUnlessAsked(t *testing.T) {
 		t.Fatalf("explicit temporary project excluded: %+v", report.Commands)
 	}
 }
+
+// A confirm that says a memory is wrong is no use of it, and one of a memory
+// that was never returned is not feedback on what was.
+func TestAuditCountsOnlyUsesOfReturnedMemories(t *testing.T) {
+	s := open(t)
+	setClock(s, 1_800_000_000)
+	wrong := write(t, s, Draft{Content: "发版只走 release 分支", Kind: KindPractice})
+	unseen := write(t, s, Draft{Content: "周报先给组长过目再发全组", Kind: KindPreference})
+	s.touched = nil
+	if _, err := s.Search("发版 release", nil, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LogCommand(CommandRun{Command: "search", Query: "发版 release", OK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Confirm([]int64{wrong.ID}, OutcomeContradicted, "改了"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Confirm([]int64{unseen.ID}, OutcomeUsed, ""); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.Audit(30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DistinctReturned != 1 || report.DistinctConfirmed != 0 {
+		t.Fatalf("feedback: %+v", report)
+	}
+	if len(report.Standing) != 1 || report.Standing[0].ID != wrong.ID || report.Standing[0].Note != "改了" {
+		t.Fatalf("standing: %+v", report.Standing)
+	}
+}

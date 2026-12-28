@@ -26,7 +26,7 @@ memory add - --kind practice <<'TEXT'   # 正文长、带引号或反引号时�
 TEXT
 memory confirm 12                       # 用到了、没发现问题
 memory edit 12 --kind preference        # 写错了类型：原地改，id 不变；归属项目写错用 --set-project DIR
-memory show 12 | list | audit [--days N] | archive 12 | delete 12
+memory show 12 15 | list | audit [--days N] | archive 12 | delete 12
 ```
 
 **不确定怎么用，先看帮助，不要猜参数**：`memory --help` 是总览，`memory add --help` 是一条命令的全部
@@ -64,7 +64,7 @@ id 是数字，写 `12` 或 `#12`；任何命令加 `--json` 得到 JSON。
 | `may be out of date` | 90 天以前写的 fact | 当它是线索，先核实再用 |
 | `verified` / `checked 2026-11-19` | 在几个不同的日子核对过 / 那天核对过一次 | 更可信，但不是保证 |
 | `inferred` | 写的人推断的，不是用户说的 | 当线索，别当用户的意愿；有用户当下的话就以它为准 |
-| `contradicted 2x` | 被反驳过，之后还没有重新核实 | 先核实，不要直接信；核实它是对的就 `confirm --outcome verified` |
+| `contradicted 2x` | 被反驳过，之后还没有重新核实；正文后的 `↳ reported wrong …` 是当时发现了什么 | 先核实，不要直接信；核实它是对的就 `confirm --outcome verified` |
 | `unused for 90+ days` | 三个月没人用到 | 多核实一下 |
 | 一个目录路径 | 来自别的项目 | 想想适不适用于当前项目 |
 | `superseded by #13` / `archived` | 只在 list / show 里出现 | 以新的为准 |
@@ -137,9 +137,9 @@ memory add "发版只走 release 分支，因为 main 不触发签名流水线" 
 **发现某条记忆不对了——文件改名了、做法变了、决定被推翻了——不要放着不管：**
 
 ```sh
-memory add "访谈稿统一由课题组自己转录，不再外包" --supersedes 12   # 知道现在是什么样：写新的，旧的从此不再被查到
+memory add "访谈稿统一由课题组自己转录，不再外包" --supersedes 12   # 写新的顶掉旧的；现状已写在 #31 里就 memory edit 31 --supersedes 12
 memory archive 12                                     # 已修好、已废弃，没有新说法可写：不再查到它
-memory confirm 12 --outcome contradicted --note "…"   # 只知道它不对了；标记一直在，直到重新核实或被取代
+memory confirm 12 --outcome contradicted --note "…"   # 只知道它不对了；说明会跟着这条显示，标记一直在，直到重新核实或被取代
 memory edit 12 --kind preference                      # 只是类型写错了：原地改
 ```
 

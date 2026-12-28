@@ -187,7 +187,8 @@ WHAT IT DOES
 OUTPUT
   At most --limit results, best first; each is a header line and then the text
   as written, with a blank line between results (see READING RESULTS in
-  memory --help). When more relevant results exist than --limit shows, a last
+  memory --help). A memory marked contradicted is followed by what was found
+  ("↳ reported wrong 2026-12-22: …"), where a report said. When more relevant results exist than --limit shows, a last
   line says how many and what to do ("12 relevant; showing 5. To see the rest:
   --limit up to 20, or --kind to narrow, or a more specific word."). Only
   results worth reading are counted: past the limit, those that match at least
@@ -324,6 +325,8 @@ SUPERSEDING
   keywords or project is an edit (memory edit N --kind / --keywords /
   --set-project). A rewrite that changes only a word or a value is stored and
   answered with the note that an edit would have done.
+  When what is true now is already written in another memory, do not write it
+  again: memory edit <that id> --supersedes N.
 
 ANSWERS
   Stored #12.                      stored; 12 is its id. A line may follow saying no
@@ -362,6 +365,7 @@ EXAMPLES
 			{"content", "TEXT", "replace its text (give \"-\" to read it from stdin)"},
 			{"global", "", "drop its project: it holds wherever the work is done (see SCOPE in the help of add)"},
 			{"set-project", "DIR", "move it to this project (not --project, which on every command only says where the command runs and never moves a memory)"},
+			{"supersedes", "ID", "memories already written that this one now replaces: 12,15; see REPLACING"},
 		},
 		aliases: []string{"keyword", "add-keyword"},
 		help: `
@@ -372,6 +376,14 @@ WHAT IT DOES
   changed: for that, add a new memory with --supersedes (see SUPERSEDING in
   the help of add),
   which leaves this one as it was and dates the new one today.
+
+REPLACING
+  --supersedes N (or 12,15) links memories that both exist: this one, which says
+  how things are, and the old ones, which searches then no longer return. It is
+  for what was stored on its own and left the old memory standing. The old
+  ones' keywords join this one's. Archive or delete this one and they are
+  current again. Both sides must be in use, and two memories cannot replace each
+  other.
 
 FIELDS
   A field left out is not changed. --keywords replaces the whole list; give
@@ -404,6 +416,7 @@ EXAMPLES
   memory edit 12 --add-keywords 截屏,闪退
   memory edit 12 --keywords -
   memory edit 12 --global
+  memory edit 31 --supersedes 12,15
   memory edit 12 --set-project /Users/me/work/app
   memory edit 12 --content "周报先给组长过目再发全组，她要先核对数字"`,
 		run: command.edit,
@@ -436,15 +449,19 @@ ONCE A DAY
   contradicted (or the other way round) is not a repeat, the same day included.
 
 IF A MEMORY IS WRONG
-  You know what is true now:  memory add "<what is true>" --supersedes <id>
+  Another memory says it now:   memory edit <that id> --supersedes <id>
+  You know what is true now:    memory add "<what is true>" --supersedes <id>
   It is over (fixed, dropped):  memory archive <id>
-  You only know it is wrong:  memory confirm <id> --outcome contradicted --note "…"
+  You only know it is wrong:    memory confirm <id> --outcome contradicted --note "…"
+  A note is shown under the memory in every result, so say in it what is right.
 
 OUTPUT
   Recorded.                                      something was recorded
   Already reported today, counted once: #3.      a repeat
   No memory has these ids: #999.                 an id that does not exist
-  One call may print several. With --json: {"missing": […], "repeated": […]}.
+  One call may print several. After a contradicted, the commands that take the
+  memory out of searches follow, while it is still returned. With --json:
+  {"missing": […], "repeated": […], "stillReturned": […]}.
 
 EXAMPLES
   memory confirm 12
@@ -454,18 +471,20 @@ EXAMPLES
 	},
 	"show": {
 		reads:   true,
-		summary: "one memory in full, with its counts",
-		args:    "<id>",
+		summary: "memories in full, with their counts",
+		args:    "<id...>",
 		help: `
 OUTPUT
-  The memory as a search shows it (a header line, then the text), then a line
+  Each memory as a search shows it (a header line, then the text), then a line
   with its keywords, how many times it was used and verified in the last 30
   days, and how many times it was contradicted since it was last verified. Unlike search, show works for any memory,
   including archived ones and ones a newer memory replaced; it does not count
-  as a use.
+  as a use. Ids that do not exist are named after the others. With --json one id
+  answers {"memory": …}, several {"memories": […], "missing": […]}.
 
 EXAMPLES
   memory show 12
+  memory show 12 15 31
   memory show #12 --json`,
 		run: command.show,
 	},
@@ -505,8 +524,10 @@ EXAMPLES
 WHAT IT DOES
   Reads the local command log and memory events without changing either.
   Reports how often searches found strong matches, how much feedback was
-  recorded, how often the first result came from another project, and which
-  frequently returned memories have never been used or verified.
+  recorded, how often the first result came from another project, which
+  memories are still returned although found wrong (whenever that was: the
+  help of confirm says how to finish them), and which frequently returned memories
+  have never been used or verified.
 
 OUTPUT
   A compact text report by default. --json returns the same counters and the
@@ -705,6 +726,7 @@ READING RESULTS
       checked 2026-11-19   verified that day, not yet often enough to be "verified"
       inferred             the writer concluded it; the person did not say it (see SOURCES in add)
       contradicted 2x      reported wrong twice and not verified since: check first
+                           (a line "↳ reported wrong <date>: …" after the text says what was found)
       may be out of date   a fact written 90+ days ago: how things were, maybe not now
       global               written with --global: it holds wherever the work is done
       /some/directory      written from another working directory: does it apply here?
@@ -730,7 +752,8 @@ WEIGHING WHAT YOU FIND
        situation it was written for still holds.
     5. If a memory disagrees with what the person says or what you see, go with
        the latter and say so. Then fix the memory: memory add "<what is true>"
-       --supersedes <id>, or memory confirm <id> --outcome contradicted.
+       --supersedes <id>, or memory edit <id that says it> --supersedes <id>, or
+       memory confirm <id> --outcome contradicted --note "…".
     6. When you tell the person something that comes from a memory, say it is a
        past note ("my notes say…"), not a fact you verified.
     7. Report how it held up: memory confirm <id> (used or verified).

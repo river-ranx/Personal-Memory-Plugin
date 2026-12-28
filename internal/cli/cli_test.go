@@ -648,7 +648,7 @@ func TestASearchSaysWhenItShowsFewerThanItFoundAndWhy(t *testing.T) {
 		t.Fatalf("a limit does not say what it left out: %q", out)
 	}
 	// What the limit cut is named, so it can be opened with show.
-	if n := strings.Count(out, "  #"); n != 4 || !strings.Contains(out, "`memory show <id>` opens one") {
+	if n := strings.Count(out, "  #"); n != 4 || !strings.Contains(out, "`memory show <id...>` opens them") {
 		t.Fatalf("the four memories left out should be named: %q", out)
 	}
 	// The count is of what is worth reading: --json keeps the raw match count too.

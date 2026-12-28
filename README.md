@@ -48,9 +48,9 @@ curl -fsSL https://raw.githubusercontent.com/river-ranx/Personal-Memory-Plugin/m
 ```sh
 memory search 报销 流程 OA [--limit N]
 memory add "<一句话>" --kind rule|decision|preference|practice|fact [--keywords a,b,c] [--source user|inferred|external] [--supersedes ID[,ID…]] [--global]
-memory edit <id> [--kind K] [--keywords a,b,c | --add-keywords a,b,c] [--content TEXT] [--global | --set-project DIR]   # 原地改，id 不变
+memory edit <id> [--kind K] [--keywords a,b,c | --add-keywords a,b,c] [--content TEXT] [--global | --set-project DIR] [--supersedes ID[,ID…]]   # 原地改，id 不变
 memory confirm <id…> [--outcome used|verified|contradicted] [--note N]
-memory show <id> | list [--kind K] [--archived] [--limit N] | audit [--days N]
+memory show <id…> | list [--kind K] [--archived] [--limit N] | audit [--days N]
 memory archive <id…> | restore <id…> | delete <id…>
 memory --help | memory <命令> --help
 ```
@@ -98,12 +98,15 @@ memory --help | memory <命令> --help
 - **重复**：和最接近的 5 条比词的 Jaccard 相似度，≥ 0.4 就不写，给出已有的那条和取代它的现成命令。
 - **取代**（`--supersedes ID`，可以一条顶多条：`--supersedes 12,15,18`）：没写的类型继承旧的（多条时按第一个，项目也是），
   新关键词与旧关键词合并。只有新记忆记着它取代了谁；新的在用时旧的不返回，新的被归档或删除，旧的立刻重新可用。
-  其中任何一条已归档或已被取代，整次写入都不做。
+  其中任何一条已归档或已被取代，整次写入都不做。现状已经写在另一条记忆里时，用 `memory edit <新id> --supersedes <旧id>`
+  把两条已有记忆关联起来，不必再写一遍；两条不能互相取代。
 - **来源提示**：没带 `--source` 照存，回执里提醒补上。
 - **确认**（`confirm`）：同一条记忆、同一种结果，一天只算一次；被相反的结果回应过的不算重复（反驳之后当天核实
   照样生效，反过来也一样）。自上次被反驳以来（不论隔多久）在三个不同的日子核对过，才标为 `verified`；被反驳一次就撤销，
   之后重新累计。核对过但还不到 `verified` 的，头部标 `checked <日期>`。
 - **反驳不过期**：`contradicted` 标记和降权一直在，直到之后重新核实，或这条被取代。已修好、已废弃而没有新说法可写的，用 `archive`。
+  `--note` 写的发现会跟在这条记忆后面显示（`↳ reported wrong <日期>: …`）；反驳时回执给出让它退出搜索的命令，
+  `memory audit` 列出还没处理的。
 
 ## 搜索
 
@@ -147,7 +150,7 @@ memory --help | memory <命令> --help
 
 ### 表
 
-- `also_supersedes`：一条记忆取代多条时，第一条记在 `memories.supersedes`，其余记在这里（旧版程序仍读得了原来那一列，
+- `also_supersedes`：一条记忆取代多条时，第一条记在 `memories.supersedes`，其余记在这里；`edit --supersedes` 事后建立的关系也记在这里（旧版程序仍读得了原来那一列，
   但看不到这张表，会把这些当作仍在用）。视图 `replacements` 把两处合成一份「谁取代了谁」，程序只从它查。
 - `memories`：记忆本身；`supersedes` 指向它取代的那条（多条时的第一条），写入后不再改；`source` 是内容的来源 `user | inferred | external`，
   为 NULL 表示没说过。`memory add/edit --source` 写它，头部只对 `inferred` 标出来（推断的不是用户的话），其余不算异常；
